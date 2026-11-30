@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<widget xmlns="http://www.w3.org/ns/widgets"
+        xmlns:tizen="http://tizen.org/ns/widgets"
+        id="http://androzon.de/androzontv"
+        version="1.5.23"
+        viewmodes="maximized">
+
+    <tizen:application id="AndrozonTV.App" package="AndrozonTV" required_version="2.3"/>
+
+    <content src="index.html"/>
+
+    <feature name="http://tizen.org/feature/network.internet"/>
+    <feature name="http://tizen.org/feature/tv.inputdevice"/>
+
+    <name>AndrozonTV</name>
+    <description>AndrozonTV — IPTV, Archiv und Mediathek</description>
+    <author href="https://androzon.de">Androzon</author>
+    <icon src="images/icon.png"/>
+
+    <tizen:profile name="tv"/>
+
+    <tizen:privilege name="http://tizen.org/privilege/internet"/>
+    <tizen:privilege name="http://tizen.org/privilege/filesystem.read"/>
+    <tizen:privilege name="http://tizen.org/privilege/filesystem.write"/>
+    <tizen:privilege name="http://tizen.org/privilege/systeminfo"/>
+    <tizen:privilege name="http://tizen.org/privilege/tv.inputdevice"/>
+    <tizen:privilege name="http://developer.samsung.com/privilege/network.public"/>
+    <tizen:privilege name="http://developer.samsung.com/privilege/productinfo"/>
+
+    <access origin="*" subdomains="true"/>
+
+    <tizen:setting screen-orientation="landscape" hwkey-event="enable"/>
+</widget>

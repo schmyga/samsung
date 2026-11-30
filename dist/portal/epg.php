@@ -1,0 +1,970 @@
+<?php
+/*
+ * Серверный фильтр XMLTV для больших EPG (десятки мегабайт в gzip).
+ * POST /epg.php   mac=…&id=…&ids=128,5005,…&past=14&future=1
+ *
+ * Портал сам находит гайд по настройкам устройства, читает его потоком и
+ * отдаёт только нужные каналы и ближайшие дни. Телевизор получает сжатый
+ * файл в несколько мегабайт вместо 200+ МБ XML и не тратит минуты на разбор.
+ *
+ * Программа копится в SQLite (data/epg.db) на 14 дней назад и 3 дня вперёд:
+ * провайдер часто отдаёт лишь 1–2 дня истории, но накопленное не теряется.
+ * `past`/`future` задают окно ответа: списку каналов хватает past=0&future=1
+ * (мгновенный старт), архиву одного канала — past=14. Файловый кэш остаётся
+ * запасным вариантом без SQLite.
+ */
+
+require __DIR__ . '/lib.php';
+
+@ignore_user_abort(true);
+@set_time_limit(0);
+@ini_set('max_execution_time', '0');
+@ini_set('memory_limit', '256M');
+
+/* Программа накапливается на сервере: провайдер отдаёт 1–2 дня истории,
+   а нам нужен архив на 14 дней. Ближайшие дни обновляем раз в 6 часов. */
+define('EPG_KEEP_PAST', 14 * 86400);
+define('EPG_KEEP_FUTURE', 3 * 86400);
+define('EPG_DAY_DEFAULT', 2);
+define('EPG_DAY_DEEP', 14);
+define('EPG_FUTURE_DEFAULT', 2);
+define('EPG_CACHE_TTL', 6 * 3600);
+
+/* сколько дней назад отдавать: много каналов — только текущую передачу
+   (быстрый список), один канал — всю историю архива */
+function epg_past_days($ids, $raw)
+{
+    $given = ($raw !== null && $raw !== '');
+    $n = (int)$raw;
+    if (!$given) $n = count($ids) > 60 ? EPG_DAY_DEFAULT : EPG_DAY_DEEP;
+    if ($n < 0) $n = 0;
+    if ($n > 14) $n = 14;
+    return $n;
+}
+
+/* сколько дней вперёд: списку каналов хватает одного дня */
+function epg_future_days($raw)
+{
+    if ($raw === null || $raw === '') return EPG_FUTURE_DEFAULT;
+    $n = (int)$raw;
+    if ($n < 0) $n = 0;
+    if ($n > 3) $n = 3;
+    return $n;
+}
+
+/* Имена каналов в плейлисте и в XMLTV часто отличаются только «HD/SD»,
+   а tvg-id у простых версий может отсутствовать. Сравниваем имена без
+   регистра, знаков и качественных приставок: «Рен ТВ» = «Рен ТВ HD». */
+function epg_norm_name($s)
+{
+    $s = trim((string)$s);
+    if ($s === '') return '';
+    if (function_exists('mb_strtolower')) $s = mb_strtolower($s, 'UTF-8');
+    else $s = strtolower($s);
+    $s = preg_replace('/[^\p{L}\p{N}]+/u', '', $s);
+    if ($s === null) return '';
+    $s = preg_replace('/(?:fhd|uhd|hd|sd|4k)$/u', '', $s);
+    return (string)$s;
+}
+
+/* Гид часто пишет каналы латиницей («Zvezda», «TNT»), а плейлист —
+   кириллицей. Приводим обе стороны к одной латинской записи. */
+function epg_translit($s)
+{
+    static $map = array(
+        'а' => 'a', 'б' => 'b', 'в' => 'v', 'г' => 'g', 'д' => 'd',
+        'е' => 'e', 'ё' => 'e', 'ж' => 'zh', 'з' => 'z', 'и' => 'i',
+        'й' => 'i', 'к' => 'k', 'л' => 'l', 'м' => 'm', 'н' => 'n',
+        'о' => 'o', 'п' => 'p', 'р' => 'r', 'с' => 's', 'т' => 't',
+        'у' => 'u', 'ф' => 'f', 'х' => 'h', 'ц' => 'c', 'ч' => 'ch',
+        'ш' => 'sh', 'щ' => 'sch', 'ъ' => '', 'ы' => 'y', 'ь' => '',
+        'э' => 'e', 'ю' => 'yu', 'я' => 'ya',
+        'і' => 'i', 'ї' => 'i', 'є' => 'e', 'ґ' => 'g',
+    );
+    $out = '';
+    $len = function_exists('mb_strlen') ? mb_strlen($s, 'UTF-8') : strlen($s);
+    for ($i = 0; $i < $len; $i++) {
+        $ch = function_exists('mb_substr') ? mb_substr($s, $i, 1, 'UTF-8') : $s[$i];
+        $out .= isset($map[$ch]) ? $map[$ch] : $ch;
+    }
+    return $out;
+}
+
+/* Ключи имени для сравнения: точная нормализация, латинская запись и
+   грубый «скелет» без гласных. Последний склеивает «Zvezda Plus» и
+   «Звезда Плюс» даже при разной транслитерации. */
+function epg_name_keys($name)
+{
+    $n = epg_norm_name($name);
+    if ($n === '') return array();
+    $out = array('n' . $n);
+    $t = epg_translit($n);
+    if ($t !== '') $out[] = 't' . $t;
+    $v = preg_replace('/[aeiouyjw]+/', '', $t);
+    if ($v !== null && strlen($v) >= 4) $out[] = 'v' . $v;
+    return array_values(array_unique($out));
+}
+
+/* Имена приходят от клиента по одному в строке: запятые встречаются в
+   названиях каналов, переводы строк — нет. */
+function epg_names_set($raw)
+{
+    $out = array();
+    $parts = preg_split('/[\r\n]+/', (string)$raw);
+    foreach ($parts as $part) {
+        foreach (epg_name_keys($part) as $k) {
+            // защита от мусорных ключей и лишней работы на больших списках
+            if (strlen($k) > 140) continue;
+            $out[$k] = true;
+            if (count($out) >= 4000) return $out;
+        }
+    }
+    return $out;
+}
+
+function epg_channel_names($block)
+{
+    $out = array();
+    if (preg_match_all('/<display-name[^>]*>([\s\S]*?)<\/display-name>/i', $block, $mm)) {
+        foreach ($mm[1] as $n) {
+            $n = epg_clean($n, 120);
+            if ($n !== '') $out[] = $n;
+        }
+    }
+    return $out;
+}
+
+function epg_channel_matches($block, $keys)
+{
+    if (!$keys) return false;
+    foreach (epg_channel_names($block) as $n) {
+        foreach (epg_name_keys($n) as $k) {
+            if (isset($keys[$k])) return true;
+        }
+    }
+    return false;
+}
+
+function epg_error($code, $msg)
+{
+    http_response_code($code);
+    header('Content-Type: application/json; charset=utf-8');
+    header('Cache-Control: no-store, max-age=0');
+    echo json_encode(array('ok' => false, 'error' => $msg));
+    exit;
+}
+
+function epg_cache_dir()
+{
+    $d = data_dir() . '/epgcache';
+    if (!is_dir($d)) @mkdir($d, 0775, true);
+    return $d;
+}
+
+/* Старые наборы каналов (другое устройство/другой плейлист) чистим через
+   три дня, иначе каталог кэша растёт без предела. */
+function epg_prune()
+{
+    $dir = epg_cache_dir();
+    $files = @glob($dir . '/*.xml.gz');
+    if ($files) {
+        $cut = time() - 3 * 86400;
+        foreach ($files as $f) {
+            if (@filemtime($f) >= $cut) continue;
+            @unlink($f);
+            @unlink($f . '.json');
+            @unlink($f . '.lock');
+        }
+    }
+    /* недокачанные гиды после таймаута */
+    $old = time() - 86400;
+    foreach ((array)@glob($dir . '/dl*') as $f) {
+        if (@filemtime($f) < $old) @unlink($f);
+    }
+}
+
+function epg_ctx($timeout, $range)
+{
+    $http = array(
+        'timeout' => $timeout,
+        'user_agent' => 'AndrozonTV-Portal/1.0',
+        'follow_location' => 1,
+        'max_redirects' => 3,
+        'ignore_errors' => true,
+    );
+    if ($range !== '') {
+        $http['header'] = $range;
+    }
+    return stream_context_create(array(
+        'http' => $http,
+        'ssl' => array('verify_peer' => true, 'verify_peer_name' => true),
+    ));
+}
+
+function epg_stream_open($url, $timeout)
+{
+    return @fopen($url, 'rb', false, epg_ctx($timeout, ''));
+}
+
+/* Первые килобайты файла: нужны для url-tvg в шапке плейлиста. */
+function epg_http_prefix($url, $bytes = 65536, $timeout = 15)
+{
+    $fp = @fopen($url, 'rb', false, epg_ctx($timeout, "Range: bytes=0-" . ($bytes - 1) . "\r\n"));
+    if (!$fp) return '';
+    $out = '';
+    while (!feof($fp) && strlen($out) < $bytes) {
+        $c = fread($fp, 16384);
+        if ($c === false || $c === '') break;
+        $out .= $c;
+    }
+    fclose($fp);
+    return $out;
+}
+
+function epg_download($url, $timeout = 150, $maxBytes = 83886080)
+{
+    $dir = epg_cache_dir();
+    $tmp = @tempnam($dir, 'dl');
+    if ($tmp === false) return false;
+    $in = epg_stream_open($url, $timeout);
+    if (!$in) { @unlink($tmp); return false; }
+    $out = @fopen($tmp, 'wb');
+    if (!$out) { fclose($in); @unlink($tmp); return false; }
+    $total = 0;
+    while (!feof($in)) {
+        $chunk = fread($in, 262144);
+        if ($chunk === false || $chunk === '') break;
+        fwrite($out, $chunk);
+        $total += strlen($chunk);
+        if ($total > $maxBytes) break;
+    }
+    fclose($in);
+    fclose($out);
+    if ($total < 200) { @unlink($tmp); return false; }
+    return $tmp;
+}
+
+function epg_url_from_text($text)
+{
+    if (preg_match('/(?:url-tvg|x-tvg-url)\s*=\s*"([^"]+)"/i', (string)$text, $m)) {
+        $parts = explode(',', $m[1]);
+        $u = trim($parts[0]);
+        if (preg_match('~^https?://~i', $u)) return $u;
+    }
+    return '';
+}
+
+/* Где взять гайд: один адрес из настроек портала (его задаёт админ),
+   затем поле устройства для старых профилей, шапка плейлиста,
+   соседний vod.m3u8, у Xtream — /xmltv.php с логином и паролем. */
+function epg_discover($p)
+{
+    $s = settings_load();
+    $u = trim((string)($s['epg_url'] ?? ''));
+    if ($u !== '' && preg_match('~^https?://~i', $u)) return $u;
+
+    $u = trim((string)($p['epgUrl'] ?? ''));
+    if ($u !== '' && preg_match('~^https?://~i', $u)) return $u;
+
+    $lists = array();
+    if (!empty($p['playlists']) && is_array($p['playlists'])) {
+        foreach ($p['playlists'] as $pl) {
+            $v = is_array($pl) ? trim((string)($pl['url'] ?? '')) : trim((string)$pl);
+            if ($v !== '') $lists[] = $v;
+        }
+    }
+    if (!$lists && trim((string)($p['liveUrl'] ?? '')) !== '') {
+        $lists[] = trim((string)$p['liveUrl']);
+    }
+    $first = $lists ? $lists[0] : '';
+    if ($first !== '' && preg_match('~^https?://~i', $first)) {
+        $u = epg_url_from_text(epg_http_prefix($first));
+        if ($u !== '') return $u;
+        $sib = preg_replace('~/[^/?]*(?:\?[^#]*)?$~', '/vod.m3u8', $first);
+        if ($sib && $sib !== $first) {
+            $u = epg_url_from_text(epg_http_prefix($sib));
+            if ($u !== '') return $u;
+        }
+    }
+    if (($p['kind'] ?? '') !== 'm3u') {
+        $host = trim((string)($p['host'] ?? ''));
+        $user = trim((string)($p['user'] ?? ''));
+        $pass = trim((string)($p['pass'] ?? ''));
+        if ($host !== '' && $user !== '' && $pass !== '') {
+            if (!preg_match('~^https?://~i', $host)) $host = 'http://' . $host;
+            return rtrim($host, '/') . '/xmltv.php?' . http_build_query(array(
+                'username' => $user,
+                'password' => $pass,
+            ));
+        }
+    }
+    return '';
+}
+
+function epg_time($s)
+{
+    if (!preg_match('/^(\d{4})(\d{2})(\d{2})(\d{2})(\d{2})(\d{2})?\s*([+-]\d{4})?/', (string)$s, $m)) {
+        return 0;
+    }
+    $y = (int)$m[1]; $mo = (int)$m[2]; $d = (int)$m[3];
+    $h = (int)$m[4]; $mi = (int)$m[5];
+    $se = isset($m[6]) && $m[6] !== '' ? (int)$m[6] : 0;
+    $utc = gmmktime($h, $mi, $se, $mo, $d, $y);
+    if (!empty($m[7])) {
+        $sign = $m[7][0] === '-' ? -1 : 1;
+        $utc -= $sign * ((int)substr($m[7], 1, 2) * 60 + (int)substr($m[7], 3, 2)) * 60;
+    }
+    return $utc;
+}
+
+function epg_unesc($s)
+{
+    $s = preg_replace('/<!\[CDATA\[([\s\S]*?)\]\]>/', '$1', (string)$s);
+    $s = strip_tags($s);
+    $flags = ENT_QUOTES;
+    if (defined('ENT_XML1')) $flags |= ENT_XML1;
+    return html_entity_decode($s, $flags, 'UTF-8');
+}
+
+function epg_esc($s)
+{
+    $flags = ENT_QUOTES;
+    if (defined('ENT_XML1')) $flags |= ENT_XML1;
+    return htmlspecialchars((string)$s, $flags, 'UTF-8');
+}
+
+function epg_clean($s, $max)
+{
+    $s = epg_unesc($s);
+    $s = preg_replace('/\s+/u', ' ', trim($s));
+    if (function_exists('mb_substr')) return mb_substr($s, 0, $max, 'UTF-8');
+    return substr($s, 0, $max);
+}
+
+/* Разбор programme в поля для базы (без сборки XML). */
+function epg_programme_data($block, $ids, $from, $to)
+{
+    $gt = strpos($block, '>');
+    $tag = $gt === false ? $block : substr($block, 0, $gt);
+    if (!preg_match('/\bchannel="([^"]*)"/', $tag, $mc)) return null;
+    $ch = epg_unesc($mc[1]);
+    if ($ch === '' || !isset($ids[$ch])) return null;
+    if (!preg_match('/\bstart="([^"]*)"/', $tag, $ms)) return null;
+    $start = epg_time($ms[1]);
+    if ($start < $from || $start > $to) return null;
+    $stop = 0;
+    if (preg_match('/\bstop="([^"]*)"/', $tag, $me)) $stop = epg_time($me[1]);
+    if ($stop <= $start) $stop = $start + 3600;
+    if ($stop < $from) return null;
+
+    $title = '';
+    if (preg_match('/<title[^>]*>([\s\S]*?)<\/title>/i', $block, $mt)) {
+        $title = epg_clean($mt[1], 300);
+    }
+    if ($title === '') $title = '—';
+    $desc = '';
+    if (preg_match('/<desc[^>]*>([\s\S]*?)<\/desc>/i', $block, $md)) {
+        $desc = epg_clean($md[1], 400);
+    }
+    if ($desc === $title) $desc = '';
+    return array('ch' => $ch, 'st' => $start, 'sp' => $stop, 'title' => $title, 'descr' => $desc);
+}
+
+function epg_channel_block($block, $ids)
+{
+    if (!preg_match('/\bid="([^"]*)"/', $block, $m)) return '';
+    $id = epg_unesc($m[1]);
+    if ($id === '' || !isset($ids[$id])) return '';
+    $xml = '<channel id="' . epg_esc($id) . '">';
+    if (preg_match_all('/<display-name[^>]*>([\s\S]*?)<\/display-name>/i', $block, $mm)) {
+        foreach ($mm[1] as $name) {
+            $name = epg_clean($name, 120);
+            if ($name !== '') $xml .= '<display-name>' . epg_esc($name) . '</display-name>';
+        }
+    }
+    if (preg_match('/<icon[^>]*\bsrc="([^"]*)"/i', $block, $mi)) {
+        $src = trim(epg_unesc($mi[1]));
+        if (preg_match('~^https?://~i', $src)) $xml .= '<icon src="' . epg_esc($src) . '"/>';
+    }
+    return $xml . '</channel>';
+}
+
+function epg_programme_block($block, $ids, $from, $to, $now, &$kept)
+{
+    $gt = strpos($block, '>');
+    $tag = $gt === false ? $block : substr($block, 0, $gt);
+    if (!preg_match('/\bchannel="([^"]*)"/', $tag, $mc)) return '';
+    $ch = epg_unesc($mc[1]);
+    if ($ch === '' || !isset($ids[$ch])) return '';
+    if (!preg_match('/\bstart="([^"]*)"/', $tag, $ms)) return '';
+    $start = epg_time($ms[1]);
+    if ($start > $to) return '';
+    $stopRaw = '';
+    $stop = 0;
+    if (preg_match('/\bstop="([^"]*)"/', $tag, $me)) {
+        $stopRaw = $me[1];
+        $stop = epg_time($stopRaw);
+    }
+    if ($stop <= $start) {
+        $stop = $start + 3600;
+        $stopRaw = gmdate('YmdHis', $stop) . ' +0000';
+    }
+    /* Передача, начавшаяся до окна, нужна: это текущий эфир (past=0
+       отдаёт только «сейчас и дальше», и раньше мы её теряли). */
+    if ($stop < $from) return '';
+
+    $title = '';
+    if (preg_match('/<title[^>]*>([\s\S]*?)<\/title>/i', $block, $mt)) {
+        $title = epg_clean($mt[1], 300);
+    }
+    if ($title === '') $title = '—';
+    $desc = '';
+    if (preg_match('/<desc[^>]*>([\s\S]*?)<\/desc>/i', $block, $md)) {
+        $desc = epg_clean($md[1], 400);
+    }
+    if ($desc === $title) $desc = '';
+    $kept++;
+    $xml = '<programme start="' . epg_esc($ms[1]) . '" stop="' . epg_esc($stopRaw) .
+        '" channel="' . epg_esc($ch) . '">';
+    $xml .= '<title>' . epg_esc($title) . '</title>';
+    if ($desc !== '') $xml .= '<desc>' . epg_esc($desc) . '</desc>';
+    return $xml . '</programme>';
+}
+
+/* Потоково читаем gzip/XML и пишем отфильтрованный XMLTV в gzip-кэш.
+   Запасной путь, когда на хостинге нет SQLite. */
+function epg_build($guide, &$ids, $cacheFile, &$meta,
+                   $pastDays = EPG_DAY_DEFAULT, $futureDays = EPG_FUTURE_DEFAULT,
+                   $names = array())
+{
+    $src = epg_download($guide);
+    if ($src === false) return false;
+
+    $check = @fopen($src, 'rb');
+    $magic = $check ? fread($check, 8) : '';
+    if ($check) fclose($check);
+    /* xz на обычном хостинге нечем распаковать — просим .gz/plain */
+    if (strncmp($magic, "\xfd7zXZ\x00", 6) === 0) { @unlink($src); return false; }
+    $isGz = (substr($magic, 0, 2) === "\x1f\x8b");
+    $in = $isGz ? @gzopen($src, 'rb') : @fopen($src, 'rb');
+    if (!$in) { @unlink($src); return false; }
+
+    $tmp = $cacheFile . '.tmp' . getmypid();
+    $out = @gzopen($tmp, 'wb6');
+    if (!$out) {
+        if ($isGz) gzclose($in); else fclose($in);
+        @unlink($src);
+        return false;
+    }
+    gzwrite($out, '<?xml version="1.0" encoding="UTF-8"?>' . "\n" .
+        '<tv generator-info-name="AndrozonTV"><!-- filtered by portal -->' . "\n");
+
+    $now = time();
+    $from = $now - $pastDays * 86400;
+    $to = $now + $futureDays * 86400;
+    $buf = '';
+    $kept = 0;
+    $channels = 0;
+
+    while (true) {
+        $chunk = $isGz ? gzread($in, 262144) : fread($in, 262144);
+        if ($chunk === false || $chunk === '') break;
+        $buf .= $chunk;
+        $pos = 0;
+        while (true) {
+            $c = strpos($buf, '<channel', $pos);
+            $p = strpos($buf, '<programme', $pos);
+            if ($c === false && $p === false) {
+                $pos = max($pos, strlen($buf) - 256);
+                break;
+            }
+            if ($c !== false && ($p === false || $c < $p)) {
+                $at = $c;
+                $close = '</channel>';
+                $isChannel = true;
+            } else {
+                $at = $p;
+                $close = '</programme>';
+                $isChannel = false;
+            }
+            $e = strpos($buf, $close, $at);
+            if ($e === false) { $pos = $at; break; }
+            $block = substr($buf, $at, $e - $at);
+            if ($isChannel) {
+                $cid = '';
+                if (preg_match('/\bid="([^"]*)"/', $block, $mi)) $cid = epg_unesc($mi[1]);
+                if ($cid !== '' && !isset($ids[$cid]) && epg_channel_matches($block, $names)) {
+                    $ids[$cid] = true;
+                }
+                $xml = epg_channel_block($block, $ids);
+                if ($xml !== '') { gzwrite($out, $xml . "\n"); $channels++; }
+            } else {
+                $xml = epg_programme_block($block, $ids, $from, $to, $now, $kept);
+                if ($xml !== '') gzwrite($out, $xml . "\n");
+            }
+            $pos = $e + strlen($close);
+        }
+        if ($pos > 65536) $buf = substr($buf, $pos);
+    }
+
+    if ($isGz) gzclose($in); else fclose($in);
+    @unlink($src);
+
+    gzwrite($out, '</tv>' . "\n");
+    gzclose($out);
+
+    if ($kept === 0) {
+        @unlink($tmp);
+        return false;
+    }
+    if (!@rename($tmp, $cacheFile)) {
+        @unlink($tmp);
+        return false;
+    }
+    @chmod($cacheFile, 0664);
+    $meta = array(
+        'at' => $now,
+        'guideHash' => md5($guide),
+        'channels' => $channels,
+        'programmes' => $kept,
+        'bytes' => @filesize($cacheFile),
+    );
+    return true;
+}
+
+function epg_serve($file)
+{
+    if (!headers_sent()) {
+        header('Content-Type: application/octet-stream');
+        header('Content-Length: ' . filesize($file));
+        header('Cache-Control: no-store, max-age=0');
+        header('Access-Control-Allow-Origin: *');
+    }
+    readfile($file);
+    exit;
+}
+
+/* ---------------- накопление в SQLite ---------------- */
+
+function epg_db()
+{
+    static $db = false;
+    if ($db !== false) return $db;
+    $db = null;
+    if (!class_exists('PDO')) return $db;
+    try {
+        $drivers = PDO::getAvailableDrivers();
+    } catch (Exception $e) {
+        return $db;
+    }
+    if (!in_array('sqlite', $drivers, true)) return $db;
+    try {
+        $file = data_dir() . '/epg.db';
+        $pdo = new PDO('sqlite:' . $file);
+        $pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
+        $pdo->exec('PRAGMA journal_mode=WAL');
+        $pdo->exec('PRAGMA busy_timeout=8000');
+        $pdo->exec('PRAGMA synchronous=NORMAL');
+        $pdo->exec('CREATE TABLE IF NOT EXISTS prog (' .
+            'guide TEXT NOT NULL, ch TEXT NOT NULL, st INTEGER NOT NULL, ' .
+            'sp INTEGER NOT NULL, title TEXT, descr TEXT, PRIMARY KEY (guide, ch, st))');
+        $pdo->exec('CREATE INDEX IF NOT EXISTS prog_stop ON prog (guide, sp)');
+        $pdo->exec('CREATE TABLE IF NOT EXISTS chan (' .
+            'guide TEXT NOT NULL, ch TEXT NOT NULL, xml TEXT, PRIMARY KEY (guide, ch))');
+        $pdo->exec('CREATE TABLE IF NOT EXISTS chan_name (' .
+            'guide TEXT NOT NULL, name TEXT NOT NULL, ch TEXT NOT NULL, ' .
+            'PRIMARY KEY (guide, name, ch))');
+        $pdo->exec('CREATE INDEX IF NOT EXISTS chan_name_idx ON chan_name (guide, name)');
+        /* ключи имён (нормализация/транслит/скелет) — так находятся каналы,
+           у которых tvg-id и display-name расходятся с гидом */
+        $pdo->exec('CREATE TABLE IF NOT EXISTS chan_key (' .
+            'guide TEXT NOT NULL, key TEXT NOT NULL, ch TEXT NOT NULL, ' .
+            'PRIMARY KEY (guide, key, ch))');
+        $pdo->exec('CREATE INDEX IF NOT EXISTS chan_key_idx ON chan_key (guide, key)');
+        $pdo->exec('CREATE TABLE IF NOT EXISTS src (' .
+            'guide TEXT PRIMARY KEY, at INTEGER NOT NULL)');
+        $db = $pdo;
+    } catch (Exception $e) {
+        $db = null;
+    }
+    return $db;
+}
+
+function epg_db_src_at($db, $guide)
+{
+    try {
+        $st = $db->prepare('SELECT at FROM src WHERE guide = ?');
+        $st->execute(array($guide));
+        $at = $st->fetchColumn();
+        return $at ? (int)$at : 0;
+    } catch (Exception $e) {
+        return 0;
+    }
+}
+
+/* Дополняем id каналов найденными по имени: у SD-версий часто нет tvg-id,
+   и без этого программа и логотипы не совпадают с гидом. */
+function epg_db_expand_ids($db, $guide, &$ids, $keys)
+{
+    if (!$keys) return;
+    foreach (array_chunk(array_keys($keys), 300) as $chunk) {
+        $ph = implode(',', array_fill(0, count($chunk), '?'));
+        try {
+            $st = $db->prepare('SELECT DISTINCT ch FROM chan_key WHERE guide = ? AND key IN (' . $ph . ')');
+            $st->execute(array_merge(array($guide), $chunk));
+            while ($row = $st->fetch(PDO::FETCH_ASSOC)) {
+                $ch = (string)$row['ch'];
+                if ($ch === '' || !preg_match('/^[A-Za-z0-9_.:-]{1,64}$/', $ch)) continue;
+                $ids[$ch] = true;
+                if (count($ids) >= 2500) return;
+            }
+        } catch (Exception $e) {}
+    }
+}
+
+/* Таблица ключей заполняется при первом разборе гида. Пока она пуста,
+   считаем кэш устаревшим и один раз перечитываем гид после обновления. */
+function epg_db_keys_ready($db, $guide)
+{
+    try {
+        $st = $db->prepare('SELECT 1 FROM chan_key WHERE guide = ? LIMIT 1');
+        $st->execute(array($guide));
+        return (bool)$st->fetchColumn();
+    } catch (Exception $e) {
+        return false;
+    }
+}
+
+/* Есть ли в базе хоть одна передача нужных каналов: тогда можно отдать
+   ответ сразу, а гид обновить после отправки. */
+function epg_db_has($db, $guide, $ids)
+{
+    $now = time();
+    $from = $now - EPG_KEEP_PAST;
+    $to = $now + EPG_KEEP_FUTURE;
+    foreach (array_chunk(array_keys($ids), 300) as $chunk) {
+        $ph = implode(',', array_fill(0, count($chunk), '?'));
+        try {
+            $st = $db->prepare('SELECT 1 FROM prog WHERE guide = ? AND ch IN (' . $ph . ') ' .
+                'AND sp >= ? AND st <= ? LIMIT 1');
+            $st->execute(array_merge(array($guide), $chunk, array($from, $to)));
+            if ($st->fetchColumn()) return true;
+        } catch (Exception $e) {}
+    }
+    return false;
+}
+
+function epg_db_prune($db)
+{
+    if (mt_rand(1, 10) !== 1) return;
+    $now = time();
+    try {
+        $db->prepare('DELETE FROM prog WHERE sp < ? OR st > ?')
+            ->execute(array($now - EPG_KEEP_PAST - 2 * 86400, $now + EPG_KEEP_FUTURE + 3 * 86400));
+        $db->prepare('DELETE FROM src WHERE at < ?')->execute(array($now - 30 * 86400));
+    } catch (Exception $e) {}
+}
+
+/* Скачиваем гид и дописываем передачи в базу. Старое не стираем: так за
+   несколько дней накапливается 14-дневная история, даже если провайдер
+   отдаёт только 1–2 дня назад. */
+function epg_db_ingest($db, $guide, &$ids, $names = array())
+{
+    $src = epg_download($guide);
+    if ($src === false) return false;
+
+    $check = @fopen($src, 'rb');
+    $magic = $check ? fread($check, 8) : '';
+    if ($check) fclose($check);
+    if (strncmp($magic, "\xfd7zXZ\x00", 6) === 0) { @unlink($src); return false; }
+    $isGz = (substr($magic, 0, 2) === "\x1f\x8b");
+    $in = $isGz ? @gzopen($src, 'rb') : @fopen($src, 'rb');
+    if (!$in) { @unlink($src); return false; }
+
+    $now = time();
+    $from = $now - EPG_KEEP_PAST;
+    $to = $now + EPG_KEEP_FUTURE;
+    $kept = 0;
+
+    try {
+        $db->beginTransaction();
+        $stmtP = $db->prepare('INSERT OR REPLACE INTO prog ' .
+            '(guide, ch, st, sp, title, descr) VALUES (?, ?, ?, ?, ?, ?)');
+        $stmtC = $db->prepare('INSERT OR REPLACE INTO chan (guide, ch, xml) VALUES (?, ?, ?)');
+        $stmtN = $db->prepare('INSERT OR IGNORE INTO chan_name (guide, name, ch) VALUES (?, ?, ?)');
+        $stmtK = $db->prepare('INSERT OR IGNORE INTO chan_key (guide, key, ch) VALUES (?, ?, ?)');
+    } catch (Exception $e) {
+        if ($isGz) gzclose($in); else fclose($in);
+        @unlink($src);
+        return false;
+    }
+
+    $buf = '';
+    while (true) {
+        $chunk = $isGz ? gzread($in, 262144) : fread($in, 262144);
+        if ($chunk === false || $chunk === '') break;
+        $buf .= $chunk;
+        $pos = 0;
+        while (true) {
+            $c = strpos($buf, '<channel', $pos);
+            $p = strpos($buf, '<programme', $pos);
+            if ($c === false && $p === false) {
+                $pos = max($pos, strlen($buf) - 256);
+                break;
+            }
+            if ($c !== false && ($p === false || $c < $p)) {
+                $at = $c; $close = '</channel>'; $isChannel = true;
+            } else {
+                $at = $p; $close = '</programme>'; $isChannel = false;
+            }
+            $e = strpos($buf, $close, $at);
+            if ($e === false) { $pos = $at; break; }
+            $block = substr($buf, $at, $e - $at);
+            try {
+                if ($isChannel) {
+                    $cid = '';
+                    if (preg_match('/\bid="([^"]*)"/', $block, $mi)) $cid = epg_unesc($mi[1]);
+                    if ($cid !== '') {
+                        /* имена запоминаем для всех каналов: следующий запрос
+                           найдёт по ним id даже без tvg-id в плейлисте */
+                        $ck = array();
+                        foreach (epg_channel_names($block) as $cname) {
+                            $nn = epg_norm_name($cname);
+                            if ($nn !== '') {
+                                try { $stmtN->execute(array($guide, $nn, $cid)); } catch (Exception $eN) {}
+                            }
+                            foreach (epg_name_keys($cname) as $k) $ck[$k] = true;
+                        }
+                        foreach ($ck as $k => $unused) {
+                            try { $stmtK->execute(array($guide, $k, $cid)); } catch (Exception $eK) {}
+                        }
+                        if (!isset($ids[$cid])) {
+                            foreach ($ck as $k => $unused) {
+                                if (isset($names[$k])) { $ids[$cid] = true; break; }
+                            }
+                        }
+                        $xml = isset($ids[$cid]) ? epg_channel_block($block, $ids) : '';
+                        if ($xml !== '') $stmtC->execute(array($guide, $cid, $xml));
+                    }
+                } else {
+                    $pdata = epg_programme_data($block, $ids, $from, $to);
+                    if ($pdata) {
+                        $stmtP->execute(array($guide, $pdata['ch'], $pdata['st'],
+                            $pdata['sp'], $pdata['title'], $pdata['descr']));
+                        $kept++;
+                    }
+                }
+            } catch (Exception $eRow) {}
+            $pos = $e + strlen($close);
+        }
+        if ($pos > 65536) $buf = substr($buf, $pos);
+    }
+
+    if ($isGz) gzclose($in); else fclose($in);
+    @unlink($src);
+
+    try {
+        $db->prepare('INSERT OR REPLACE INTO src (guide, at) VALUES (?, ?)')
+            ->execute(array($guide, time()));
+        $db->commit();
+    } catch (Exception $e) {
+        try { $db->rollBack(); } catch (Exception $e2) {}
+        return false;
+    }
+    epg_db_prune($db);
+    return $kept > 0;
+}
+
+/* Собираем XMLTV из базы за нужное окно. Для списка каналов — 2 дня,
+   для одного канала — до 14 дней. */
+function epg_db_output($db, $guide, $ids, $pastDays, $futureDays)
+{
+    $now = time();
+    $from = $now - $pastDays * 86400;
+    $to = $now + $futureDays * 86400;
+    $idList = array_keys($ids);
+    $xml = '<?xml version="1.0" encoding="UTF-8"?>' . "\n" .
+        '<tv generator-info-name="AndrozonTV"><!-- server archive -->' . "\n";
+
+    foreach (array_chunk($idList, 300) as $chunk) {
+        $ph = implode(',', array_fill(0, count($chunk), '?'));
+        try {
+            $st = $db->prepare('SELECT xml FROM chan WHERE guide = ? AND ch IN (' . $ph . ')');
+            $st->execute(array_merge(array($guide), $chunk));
+            while ($row = $st->fetch(PDO::FETCH_ASSOC)) {
+                if (!empty($row['xml'])) $xml .= $row['xml'] . "\n";
+            }
+        } catch (Exception $e) {}
+    }
+
+    foreach (array_chunk($idList, 300) as $chunk) {
+        $ph = implode(',', array_fill(0, count($chunk), '?'));
+        try {
+            $st = $db->prepare('SELECT ch, st, sp, title, descr FROM prog ' .
+                'WHERE guide = ? AND ch IN (' . $ph . ') AND sp >= ? AND st <= ? ' .
+                'ORDER BY ch, st');
+            $args = array_merge(array($guide), $chunk, array($from, $to));
+            $st->execute($args);
+            while ($row = $st->fetch(PDO::FETCH_ASSOC)) {
+                $xml .= '<programme start="' . gmdate('YmdHis', (int)$row['st']) . ' +0000"' .
+                    ' stop="' . gmdate('YmdHis', (int)$row['sp']) . ' +0000"' .
+                    ' channel="' . epg_esc($row['ch']) . '">';
+                $xml .= '<title>' . epg_esc($row['title']) . '</title>';
+                if ($row['descr'] !== '' && $row['descr'] !== null) {
+                    $xml .= '<desc>' . epg_esc($row['descr']) . '</desc>';
+                }
+                $xml .= '</programme>' . "\n";
+            }
+        } catch (Exception $e) {}
+    }
+
+    $xml .= '</tv>' . "\n";
+    return gzencode($xml, 6);
+}
+
+/* Отдаём ответ. Если передан $after, сначала закрываем запрос для клиента
+   (fastcgi_finish_request), потом выполняем фоновое обновление гида. */
+function epg_db_serve($gz, $after = null)
+{
+    if (!headers_sent()) {
+        header('Content-Type: application/octet-stream');
+        header('Content-Length: ' . strlen($gz));
+        header('Cache-Control: no-store, max-age=0');
+        header('Access-Control-Allow-Origin: *');
+    }
+    echo $gz;
+
+    if ($after === null) exit;
+
+    @ignore_user_abort(true);
+    while (@ob_get_level() > 0) @ob_end_flush();
+    @flush();
+    if (function_exists('fastcgi_finish_request')) @fastcgi_finish_request();
+    elseif (function_exists('litespeed_finish_request')) @litespeed_finish_request();
+    try { $after(); } catch (Exception $e) {}
+    exit;
+}
+
+/* ---------------- запрос ---------------- */
+
+if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'OPTIONS') {
+    http_response_code(204);
+    exit;
+}
+
+$mac = norm_mac($_POST['mac'] ?? $_GET['mac'] ?? '');
+$devId = norm_mac($_POST['id'] ?? $_GET['id'] ?? '');
+if ($mac === '' && $devId === '') epg_error(400, 'bad_mac');
+
+$dev = $mac !== '' ? device_find($mac) : null;
+if (!$dev && $devId !== '') $dev = device_find($devId);
+if (!$dev) epg_error(404, 'not_found');
+if ((string)($dev['status'] ?? 'active') !== 'active') epg_error(403, 'paused');
+
+$rawIds = (string)($_POST['ids'] ?? $_GET['ids'] ?? '');
+$parts = preg_split('/[,;\s]+/', $rawIds);
+$ids = array();
+foreach ($parts as $part) {
+    $id = trim($part);
+    if ($id === '' || !preg_match('/^[A-Za-z0-9_.:-]{1,64}$/', $id)) continue;
+    $ids[$id] = true;
+    if (count($ids) >= 2500) break;
+}
+if (!$ids) epg_error(400, 'bad_ids');
+
+$names = epg_names_set($_POST['names'] ?? $_GET['names'] ?? '');
+
+$profile = isset($dev['profile']) && is_array($dev['profile']) ? $dev['profile'] : array();
+$guide = epg_discover($profile);
+if ($guide === '') epg_error(404, 'no_guide');
+
+$pastDays = epg_past_days($ids, $_POST['past'] ?? $_GET['past'] ?? null);
+$futureDays = epg_future_days($_POST['future'] ?? $_GET['future'] ?? null);
+
+/* ---------------- база с накоплением ---------------- */
+
+$db = epg_db();
+if ($db) {
+    epg_db_expand_ids($db, $guide, $ids, $names);
+    $lockFile = epg_cache_dir() . '/db-' . md5($guide) . '.lock';
+    $srcAt = epg_db_src_at($db, $guide);
+    $fresh = $srcAt > 0 && (time() - $srcAt < EPG_CACHE_TTL);
+    $keysReady = epg_db_keys_ready($db, $guide);
+
+    if ($fresh && $keysReady && epg_db_has($db, $guide, $ids)) {
+        epg_db_serve(epg_db_output($db, $guide, $ids, $pastDays, $futureDays));
+    }
+
+    if (epg_db_has($db, $guide, $ids)) {
+        /* архив уже есть — отдаём сразу. Гид перечитываем в фоне только
+           когда истёк TTL или новая таблица ключей ещё не заполнена. */
+        $gz = epg_db_output($db, $guide, $ids, $pastDays, $futureDays);
+        if (!$fresh || !$keysReady) {
+            $lock = @fopen($lockFile, 'c');
+            if (!$lock || @flock($lock, LOCK_EX | LOCK_NB)) {
+                epg_db_serve($gz, function () use ($db, $guide, $ids, $names, $lock) {
+                    epg_db_ingest($db, $guide, $ids, $names);
+                    if ($lock) {
+                        @flock($lock, LOCK_UN);
+                        @fclose($lock);
+                    }
+                });
+            }
+            if ($lock) fclose($lock);
+        }
+        epg_db_serve($gz);
+    }
+
+    /* данных ещё нет — качаем синхронно под общим замком */
+    $lock = @fopen($lockFile, 'c');
+    if ($lock) @flock($lock, LOCK_EX);
+    if (epg_db_has($db, $guide, $ids)) {
+        $gz = epg_db_output($db, $guide, $ids, $pastDays, $futureDays);
+        if ($lock) { @flock($lock, LOCK_UN); @fclose($lock); }
+        epg_db_serve($gz);
+    }
+    $ok = epg_db_ingest($db, $guide, $ids, $names);
+    if ($lock) { @flock($lock, LOCK_UN); @fclose($lock); }
+    if ($ok) {
+        epg_db_serve(epg_db_output($db, $guide, $ids, $pastDays, $futureDays));
+    }
+    /* база недоступна/гид не скачался — ниже старый путь через файловый кэш */
+}
+
+/* ---------------- запасной путь: файловый кэш ---------------- */
+
+$idList = array_keys($ids);
+sort($idList, SORT_STRING);
+$cacheKey = md5($guide . '|' . $pastDays . '|' . $futureDays . '|' .
+    implode(',', $idList) . '|' . implode(',', array_keys($names)));
+$cacheFile = epg_cache_dir() . '/' . $cacheKey . '.xml.gz';
+$metaFile = $cacheFile . '.json';
+
+$fresh = is_file($cacheFile) && (time() - (int)@filemtime($cacheFile) < EPG_CACHE_TTL);
+if ($fresh) epg_serve($cacheFile);
+
+if (mt_rand(1, 20) === 1) epg_prune();
+
+$lock = @fopen($cacheFile . '.lock', 'c');
+if ($lock) @flock($lock, LOCK_EX);
+
+/* пока строили, кэш мог появиться */
+if (is_file($cacheFile) && (time() - (int)@filemtime($cacheFile) < EPG_CACHE_TTL)) {
+    if ($lock) { @flock($lock, LOCK_UN); fclose($lock); }
+    epg_serve($cacheFile);
+}
+
+$meta = array();
+$ok = epg_build($guide, $ids, $cacheFile, $meta, $pastDays, $futureDays, $names);
+if ($ok) json_write($metaFile, $meta);
+
+if ($lock) { @flock($lock, LOCK_UN); fclose($lock); }
+
+if (!$ok) {
+    /* старая версия кэша лучше, чем ничего */
+    if (is_file($cacheFile) && time() - (int)@filemtime($cacheFile) < 2 * 86400) {
+        epg_serve($cacheFile);
+    }
+    epg_error(502, 'build_failed');
+}
+epg_serve($cacheFile);
