@@ -222,7 +222,8 @@ var App = (function () {
 
     function startPolling() {
         stopPolling();
-        state.nextCheck = Date.now() + 1000;
+        var active = !!(state.provider && state.status === 'ok');
+        state.nextCheck = Date.now() + (active ? 15000 : 1000);
         state.pollTimer = setInterval(function () {
             var screen = UI.state.screen;
             var wait = screen === 'wait';
@@ -235,7 +236,7 @@ var App = (function () {
                 }
                 return;
             }
-            state.nextCheck = now + (wait || blocked || paused ? 10000 : 20000);
+            state.nextCheck = now + (wait || blocked || paused ? 10000 : 45000);
             checkConfig(false);
         }, 1000);
     }
@@ -419,15 +420,14 @@ var App = (function () {
         UI.showBrowse();
         UI.setTab('live');
         autoStartChannel();
-        /* Эфир уже играет, заставка прошла: программу догружаем сразу
-           (один лёгкий запрос на весь список — канал это не замечает),
-           первую видеотеку — через несколько секунд, чтобы не отнимать
-           сеть у канала. Остальной каталог докачивается фоном. */
+        /* Эфир уже играет, заставка прошла: программу догружаем сразу,
+           а фоновый прогрев каталога откладываем на 20 секунд, чтобы
+           не нагружать процессор и сеть телевизора в первые минуты. */
         warmEpgData();
         setTimeout(function () {
             if (state.booting || !state.provider) return;
             warmCatalog();
-        }, 5000);
+        }, 20000);
     }
 
     /* После заставки включаем последний просмотренный канал, а если его
@@ -467,7 +467,9 @@ var App = (function () {
     }
 
     /* Прогреваем программу и логотипы первых каналов ещё на заставке:
-       к моменту включения канала гид уже в памяти. */
+       обязательно дожидаемся MAC/ID устройства, чтобы запрос ушёл через
+       серверный прокси epg.php с накопленной историей, а не упёрся в
+       урезанный 1–2-дневный XMLTV провайдера. */
     var epgWarmP = null;
     function warmEpgData() {
         if (epgWarmP) return epgWarmP;
@@ -477,23 +479,31 @@ var App = (function () {
         loadGuideLogos();
         scheduleLiveEpg(provider);
         preloadLogos(liveItems.slice(0, 20));
-        epgWarmP = prefetchEpg(liveItems.slice(0, 400), null).catch(function () {
+        epgWarmP = ensureAddress().catch(function () {}).then(function () {
+            /* загружаем единую карту EPG по первому каналу, а строки в UI
+               подхватят её из кэша при отображении — без 400 одновременных промисов */
+            return prefetchEpg(liveItems.slice(0, 30), null);
+        }).catch(function () {
         }).then(function () {
             epgWarmP = null;
         });
         return epgWarmP;
     }
 
-    /* Стартовый прогрев: гид и первые позиции видеотеки тянутся, пока
-       идёт заставка, поэтому первое открытие вкладок не ждёт сеть. */
+    /* Стартовый прогрев: на заставке тянем гид и только списки категорий
+       видеотеки, чтобы не забивать память и сеть в момент старта видео. */
     var warmStartP = null;
     function warmStart() {
         if (warmStartP) return warmStartP;
-        warmStartP = Promise.all([
-            warmEpgData(),
-            warmFirstCats('movies', 10),
-            warmFirstCats('series', 10)
-        ]).then(function () {
+        var tabs = vodTabs();
+        var jobs = [warmEpgData()];
+        if (tabs.indexOf('movies') >= 0) {
+            jobs.push(ensureTab('movies').catch(function () {}));
+        }
+        if (tabs.indexOf('series') >= 0) {
+            jobs.push(ensureTab('series').catch(function () {}));
+        }
+        warmStartP = Promise.all(jobs).then(function () {
             warmStartP = null;
         }, function () {
             warmStartP = null;
@@ -509,7 +519,7 @@ var App = (function () {
             var list = cats(tab) || [];
             var i = 0;
             function step() {
-                if ((items(tab) || []).length >= need || i >= list.length || i >= 4) return null;
+                if ((items(tab) || []).length >= need || i >= list.length || i >= 3) return null;
                 var c = list[i++];
                 if (!c || !c.id) return step();
                 return ensureCat(tab, c.id).catch(function () {
@@ -519,22 +529,29 @@ var App = (function () {
         }).catch(function () {});
     }
 
-    /* Полный обход каталога — только после включения эфира и по очереди:
-       сначала фильмы, потом сериалы, чтобы не отнимать канал у сети. */
+    /* Фоновая подготовка видеотеки после старта эфира: подгружаем только
+       первые категории для мгновенного открытия вкладок Фильмы/Сериалы,
+       не запуская 50+ запросов обхода по всем категориям, пока пользователь
+       сам не зашёл в раздел. */
     function warmCatalog() {
-        ensureTab('movies').then(function () {
-            return startScan('movies');
-        }).then(function () {
-            if (!state.provider) return null;
-            return new Promise(function (resolve) {
-                setTimeout(resolve, 4000);
+        var tabs = vodTabs();
+        var p = Promise.resolve();
+        if (tabs.indexOf('movies') >= 0) {
+            p = p.then(function () {
+                if (!state.provider) return null;
+                return warmFirstCats('movies', 24);
+            });
+        }
+        if (tabs.indexOf('series') >= 0) {
+            p = p.then(function () {
+                if (!state.provider) return null;
+                return new Promise(function (resolve) { setTimeout(resolve, 3000); });
             }).then(function () {
                 if (!state.provider) return null;
-                return ensureTab('series').then(function () {
-                    return startScan('series');
-                });
+                return warmFirstCats('series', 24);
             });
-        }).catch(function () {});
+        }
+        return p.catch(function () {});
     }
 
     function currentLiveChannel() {
@@ -632,9 +649,10 @@ var App = (function () {
 
     /* Каталог видеотеки живёт в памяти источника. Телевизор может не
        перезапускаться днями, поэтому по открытию вкладки старые данные
-       выбрасываем и источник создаём заново — так новые фильмы провайдера
-       появляются без перезапуска приложения. */
-    var VOD_TTL_MS = 5 * 60000;
+       выбрасываем — так новые фильмы провайдера появляются без перезапуска.
+       TTL 45 минут не убивает только что прогретый на старте каталог и не
+       сбрасывает состояние второго раздела при заходе в первый. */
+    var VOD_TTL_MS = 45 * 60000;
 
     function dropVod(tab) {
         state.data[tab] = null;
@@ -645,10 +663,32 @@ var App = (function () {
         for (var i = 0; i < keys.length; i++) {
             if (keys[i].indexOf(tab + '|') === 0) delete state.catState[keys[i]];
         }
-        /* Ответы, начатые до пересоздания источника, уже не применяем:
-           иначе старый каталог затирает свежий. */
-        state.vodGen = (state.vodGen || 0) + 1;
-        if (state.profile) state.provider = API.create(state.profile);
+        /* Сбрасываем кэш только этой вкладки у текущего провайдера,
+           не пересоздавая state.provider целиком (иначе сбивался другой раздел). */
+        if (state.provider) {
+            var m24 = state.provider.media24 || state.provider;
+            if (m24) {
+                if (m24.cats && m24.cats[tab] !== undefined) m24.cats[tab] = null;
+                if (m24.catsP) delete m24.catsP[tab];
+                if (m24.allCache) delete m24.allCache[tab];
+                if (m24.allP) delete m24.allP[tab];
+                if (m24.allBad && typeof m24.allBad === 'object') delete m24.allBad[tab];
+                if (m24.catCache) {
+                    var ck = Object.keys(m24.catCache);
+                    for (var c = 0; c < ck.length; c++) {
+                        if (ck[c].indexOf(tab + '|') === 0) delete m24.catCache[ck[c]];
+                    }
+                }
+                if (m24.catP) {
+                    var cp = Object.keys(m24.catP);
+                    for (var p = 0; p < cp.length; p++) {
+                        if (cp[p].indexOf(tab + '|') === 0) delete m24.catP[cp[p]];
+                    }
+                }
+                if (m24.catalogP !== undefined) m24.catalogP = null;
+            }
+            if (state.provider.vodP !== undefined) state.provider.vodP = null;
+        }
     }
 
     function ensureTab(tab) {
@@ -1023,15 +1063,21 @@ var App = (function () {
         st.scanned = scanCount(tab);
         notifyCatalog(tab, true);
 
-        /* Одна категория — один запрос. Сбой сети не должен навсегда
-           прятать категорию (там могли появиться новые фильмы), поэтому
-           недокачанные проходим ещё раз с паузой. */
+        var provider = state.provider;
+        var gen = state.vodGen || 0;
+
+        /* Одна категория — один запрос. Сначала быстро загружаем первые 2
+           категории, чтобы на экране мгновенно появились постеры, затем если
+           провайдер умеет отдавать весь каталог одним запросом (M24Json),
+           забираем его сразу и не дёргаем сервер десятками мелких запросов. */
         function pass(list) {
             var idx = 0;
             var failed = [];
             st.total = Math.max(st.total, list.length);
             function worker() {
-                if (idx >= list.length) return Promise.resolve();
+                if (idx >= list.length || state.provider !== provider || (state.vodGen || 0) !== gen) {
+                    return Promise.resolve();
+                }
                 var cat = list[idx++];
                 if (!cat || !cat.id) return worker();
                 var job = ensureCat(tab, cat.id).then(function () {
@@ -1058,11 +1104,13 @@ var App = (function () {
         }
 
         function retry(ids, round) {
-            if (!ids.length || round > 2 || !state.provider) return Promise.resolve();
+            if (!ids.length || round > 2 || state.provider !== provider || (state.vodGen || 0) !== gen) {
+                return Promise.resolve();
+            }
             return new Promise(function (resolve) {
                 setTimeout(resolve, 3000 + round * 6000);
             }).then(function () {
-                if (!state.provider) return null;
+                if (state.provider !== provider || (state.vodGen || 0) !== gen) return null;
                 var list = [];
                 var known = cats(tab) || [];
                 for (var i = 0; i < known.length; i++) {
@@ -1075,8 +1123,50 @@ var App = (function () {
             });
         }
 
-        st.promise = pass(cats(tab).slice()).then(function (failed) {
-            return retry(failed, 0);
+        var allCats = cats(tab).slice();
+        var headCats = allCats.slice(0, 2);
+        var tailCats = allCats.slice(2);
+
+        st.promise = pass(headCats).then(function (headFailed) {
+            if (!tailCats.length) return headFailed;
+            if (provider && typeof provider.loadAll === 'function') {
+                return provider.loadAll(tab).then(function (allItems) {
+                    if (state.provider !== provider || (state.vodGen || 0) !== gen) return [];
+                    if (allItems && allItems.length) {
+                        mergeItems(tab, allItems);
+                        for (var c = 0; c < allCats.length; c++) {
+                            var cid = allCats[c] && allCats[c].id;
+                            if (!cid) continue;
+                            var cst = catState(tab, cid);
+                            if (!cst.loaded) {
+                                var count = 0;
+                                for (var k = 0; k < allItems.length; k++) {
+                                    if (String(allItems[k].cat) === String(cid) || allItems[k].cat === '') count++;
+                                }
+                                cst.loaded = true;
+                                cst.error = false;
+                                cst.offset = count;
+                                cst.total = count;
+                            }
+                        }
+                        st.scanned = scanCount(tab);
+                        notifyCatalog(tab, true);
+                        return [];
+                    }
+                    return pass(tailCats).then(function (tailFailed) {
+                        return headFailed.concat(tailFailed);
+                    });
+                }, function () {
+                    return pass(tailCats).then(function (tailFailed) {
+                        return headFailed.concat(tailFailed);
+                    });
+                });
+            }
+            return pass(tailCats).then(function (tailFailed) {
+                return headFailed.concat(tailFailed);
+            });
+        }).then(function (failed) {
+            return retry(failed || [], 0);
         }).then(function () {
             st.promise = null;
             st.running = false;
@@ -1248,6 +1338,9 @@ var App = (function () {
     }
 
     function loadGuideLogos() {
+        /* Если работает серверный прокси epg.php, иконки каналов приходят
+           вместе с программой — качать 512 КБ сырого XMLTV на телевизор не нужно. */
+        if (epgProxyUrl()) return Promise.resolve();
         if (logoP) return logoP;
         var guide = xmltvUrlFor(null);
         if (!guide) return Promise.resolve();
@@ -1414,7 +1507,7 @@ var App = (function () {
                     state.epgBad[direct] = Date.now();
                     return apiFallback();
                 }
-                return EPG.load(direct, { want: want, maxBytes: 6291456 }).then(function (map) {
+                return EPG.load(direct, { want: want, maxBytes: 15728640 }).then(function (map) {
                     var list = listFrom(map);
                     return list.length ? list : apiFallback();
                 }, function () {
@@ -1428,36 +1521,61 @@ var App = (function () {
         var idsParam = proxy ? epgIdsParam() : '';
         var proxyBad = proxy && state.epgBad[proxy] && Date.now() - state.epgBad[proxy] < 2 * 60000;
         var p;
-        if (proxy && idsParam && !proxyBad && state.address && (state.address.mac || state.address.id)) {
-            p = EPG.load(proxy, {
-                key: 'proxy-light',
-                method: 'POST',
-                timeout: 240000,
-                maxBytes: 20971520,
-                headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-                body: U.encodeParams({
-                    mac: state.address.mac || '',
-                    id: state.address.id || '',
-                    ids: idsParam,
-                    names: epgNamesParam(want),
-                    /* списку каналов нужна только текущая и следующая передача:
-                       окно уже — программа появляется сразу после запуска */
-                    past: 0,
-                    future: 1
-                })
-            }).then(function (map) {
-                var list = listFrom(map);
-                return list.length ? list : loadDirect();
-            }, function () {
-                state.epgBad[proxy] = Date.now();
-                return loadDirect();
+        if (proxy && idsParam && !proxyBad) {
+            p = ensureAddress().catch(function () { return state.address; }).then(function (addr) {
+                if (!addr || !(addr.mac || addr.id)) return loadDirect();
+                return EPG.load(proxy, {
+                    key: 'proxy-full',
+                    method: 'POST',
+                    timeout: 180000,
+                    maxBytes: 25165824,
+                    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+                    body: U.encodeParams({
+                        mac: addr.mac || '',
+                        id: addr.id || '',
+                        ids: idsParam,
+                        names: epgNamesParam(want),
+                        /* Сразу запрашиваем полный горизонт на 3 дня вперёд и
+                           историю: парсинг в epg.js теперь асинхронный по чанкам
+                           и не тормозит интерфейс, зато при открытии гида сразу
+                           доступно полное расписание, а не только «сегодня–завтра». */
+                        past: 14,
+                        future: 3
+                    })
+                }).then(function (map) {
+                    var list = listFrom(map);
+                    if (list.length) {
+                        var nowTs = Date.now();
+                        var hasHistory = list[0] && list[0].start < nowTs - 6 * 3600000;
+                        state.epgDeepCache[key] = {
+                            at: hasHistory ? nowTs : (nowTs - EPG_DEEP_TTL + 45000),
+                            list: list
+                        };
+                        trimDeepCache();
+                        return list;
+                    }
+                    /* Если портал отдал валидную карту для остальных каналов,
+                       просто у этого канала нет программы в гиде — не дергаем
+                       прямой XMLTV на 50+ МБ ради каждого такого канала! */
+                    var mapHasData = map && Object.keys(map).length > 3;
+                    return mapHasData ? apiFallback() : loadDirect();
+                }, function () {
+                    state.epgBad[proxy] = Date.now();
+                    return loadDirect();
+                });
             });
         } else {
             p = loadDirect();
         }
 
         state.epgPending[key] = p.then(function (list) {
-            state.epgCache[key] = { at: Date.now(), list: list };
+            /* пустой ответ не кэшируем на 25 минут: если сеть моргнула или
+               портал ещё прогревал гид, следующая попытка должна сработать */
+            if (list && list.length) {
+                state.epgCache[key] = { at: Date.now(), list: list };
+            } else {
+                state.epgCache[key] = { at: Date.now() - 24 * 60000, list: [] };
+            }
             state.epgPending[key] = null;
             return list;
         }, function (e) {
@@ -1482,14 +1600,12 @@ var App = (function () {
     }
 
     /* Архив одного канала: тот же портал, но с past=14 — вся накопленная
-       история. Список каналов грузит только текущую и следующую передачу,
+       история. Список каналов грузит только текущую и следующая передачу,
        поэтому старт быстрый. */
     function epgDeepFor(ch) {
         if (!ch) return Promise.resolve([]);
         var proxy = epgProxyUrl();
-        if (!proxy || !state.address || !(state.address.mac || state.address.id)) {
-            return epgFor(ch);
-        }
+        if (!proxy) return epgFor(ch);
         var key = channelKey(ch);
         var hit = state.epgDeepCache[key];
         if (hit && Date.now() - hit.at < EPG_DEEP_TTL) return Promise.resolve(hit.list);
@@ -1505,47 +1621,60 @@ var App = (function () {
         }
         if (!ids.length) return epgFor(ch);
 
-        var p = EPG.load(proxy, {
-            /* ключ только для склейки одновременных запросов одного канала:
-               кэш уровня EPG здесь нельзя — иначе карта первого канала
-               подставляется всем остальным и архив «работает» через один */
-            key: 'proxy-deep|' + key,
-            nocache: true,
-            method: 'POST',
-            timeout: 120000,
-            maxBytes: 12582912,
-            headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-            body: U.encodeParams({
-                mac: state.address.mac || '',
-                id: state.address.id || '',
-                ids: ids.join(','),
-                names: String(ch.name || '').replace(/[\r\n]+/g, ' ').substring(0, 120),
-                past: 14
-            })
-        }).then(function (map) {
-            var list = EPG.forChannel(map, ch.epgId, ch.name, !!ch.epgId);
-            if (!list.length && ch.streamId) list = EPG.forChannel(map, ch.streamId, ch.name);
-            if (!list.length && ch.id) list = EPG.forChannel(map, ch.id, ch.name);
-            if (!ch.icon) {
-                var icon = EPG.iconFor(map, ids, ch.name);
-                if (icon) {
-                    ch.icon = icon;
-                    if (window.UI && UI.refreshLogos) UI.refreshLogos();
-                }
-            }
-            /* архив пока пуст — отдаём список без истории, но не кэшируем
-               его на 6 часов: портал мог ещё не докачать гид */
-            if (!list.length) {
+        var p = ensureAddress().catch(function () { return state.address; }).then(function (addr) {
+            if (!addr || !(addr.mac || addr.id)) {
                 return epgFor(ch).then(function (light) { return { list: light, deep: false }; });
             }
-            return { list: list, deep: true };
-        }).catch(function () {
-            return epgFor(ch).then(function (light) { return { list: light, deep: false }; });
+            return EPG.load(proxy, {
+                /* ключ только для склейки одновременных запросов одного канала:
+                   кэш уровня EPG здесь нельзя — иначе карта первого канала
+                   подставляется всем остальным и архив «работает» через один */
+                key: 'proxy-deep|' + key,
+                nocache: true,
+                method: 'POST',
+                timeout: 120000,
+                maxBytes: 12582912,
+                headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+                body: U.encodeParams({
+                    mac: addr.mac || '',
+                    id: addr.id || '',
+                    ids: ids.join(','),
+                    names: String(ch.name || '').replace(/[\r\n]+/g, ' ').substring(0, 120),
+                    past: 14,
+                    future: 3
+                })
+            }).then(function (map) {
+                var list = EPG.forChannel(map, ch.epgId, ch.name, !!ch.epgId);
+                if (!list.length && ch.streamId) list = EPG.forChannel(map, ch.streamId, ch.name);
+                if (!list.length && ch.id) list = EPG.forChannel(map, ch.id, ch.name);
+                if (!ch.icon) {
+                    var icon = EPG.iconFor(map, ids, ch.name);
+                    if (icon) {
+                        ch.icon = icon;
+                        if (window.UI && UI.refreshLogos) UI.refreshLogos();
+                    }
+                }
+                if (!list.length) {
+                    return epgFor(ch).then(function (light) { return { list: light, deep: false }; });
+                }
+                /* Портал в первые пару минут после простоя мог отдать только
+                   будущее («на сегодня и завтра»), пока в фоне догружает гид:
+                   если самой ранней передаче меньше 6 часов назад — не морозим
+                   кэш на 6 часов, а ставим короткий TTL 45 с, чтобы при следующем
+                   открытии гида подтянулось всё EPG с архивом. */
+                var now = Date.now();
+                var earliest = list[0] ? list[0].start : now;
+                var hasHistory = earliest < now - 6 * 3600000;
+                return { list: list, deep: true, partial: !hasHistory };
+            }).catch(function () {
+                return epgFor(ch).then(function (light) { return { list: light, deep: false }; });
+            });
         });
 
         state.epgDeepPending[key] = p.then(function (res) {
             if (res.deep) {
-                state.epgDeepCache[key] = { at: Date.now(), list: res.list };
+                var cachedAt = res.partial ? (Date.now() - EPG_DEEP_TTL + 45000) : Date.now();
+                state.epgDeepCache[key] = { at: cachedAt, list: res.list };
                 trimDeepCache();
             }
             state.epgDeepPending[key] = null;

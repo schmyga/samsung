@@ -27,7 +27,7 @@ define('EPG_KEEP_PAST', 14 * 86400);
 define('EPG_KEEP_FUTURE', 3 * 86400);
 define('EPG_DAY_DEFAULT', 2);
 define('EPG_DAY_DEEP', 14);
-define('EPG_FUTURE_DEFAULT', 2);
+define('EPG_FUTURE_DEFAULT', 3);
 define('EPG_CACHE_TTL', 6 * 3600);
 
 /* сколько дней назад отдавать: много каналов — только текущую передачу
@@ -341,14 +341,15 @@ function epg_clean($s, $max)
     return substr($s, 0, $max);
 }
 
-/* Разбор programme в поля для базы (без сборки XML). */
+/* Разбор programme в поля для базы (без сборки XML). Если $ids === null,
+   принимаем все каналы гида за один проход. */
 function epg_programme_data($block, $ids, $from, $to)
 {
     $gt = strpos($block, '>');
     $tag = $gt === false ? $block : substr($block, 0, $gt);
     if (!preg_match('/\bchannel="([^"]*)"/', $tag, $mc)) return null;
     $ch = epg_unesc($mc[1]);
-    if ($ch === '' || !isset($ids[$ch])) return null;
+    if ($ch === '' || ($ids !== null && !isset($ids[$ch]))) return null;
     if (!preg_match('/\bstart="([^"]*)"/', $tag, $ms)) return null;
     $start = epg_time($ms[1]);
     if ($start < $from || $start > $to) return null;
@@ -667,7 +668,9 @@ function epg_db_prune($db)
 
 /* Скачиваем гид и дописываем передачи в базу. Старое не стираем: так за
    несколько дней накапливается 14-дневная история, даже если провайдер
-   отдаёт только 1–2 дня назад. */
+   отдаёт только 1–2 дня назад. Сохраняем все каналы гида в SQLite за один
+   проход: тогда запрос программы/архива любого отдельного канала отдаётся
+   мгновенно из базы без повторного скачивания 80 МБ XMLTV. */
 function epg_db_ingest($db, $guide, &$ids, $names = array())
 {
     $src = epg_download($guide);
@@ -685,6 +688,7 @@ function epg_db_ingest($db, $guide, &$ids, $names = array())
     $from = $now - EPG_KEEP_PAST;
     $to = $now + EPG_KEEP_FUTURE;
     $kept = 0;
+    $allIds = null; /* сохраняем все каналы гида, чтобы не качать гайд заново на каждый канал */
 
     try {
         $db->beginTransaction();
@@ -743,11 +747,11 @@ function epg_db_ingest($db, $guide, &$ids, $names = array())
                                 if (isset($names[$k])) { $ids[$cid] = true; break; }
                             }
                         }
-                        $xml = isset($ids[$cid]) ? epg_channel_block($block, $ids) : '';
+                        $xml = epg_channel_block($block, array($cid => true));
                         if ($xml !== '') $stmtC->execute(array($guide, $cid, $xml));
                     }
                 } else {
-                    $pdata = epg_programme_data($block, $ids, $from, $to);
+                    $pdata = epg_programme_data($block, $allIds, $from, $to);
                     if ($pdata) {
                         $stmtP->execute(array($guide, $pdata['ch'], $pdata['st'],
                             $pdata['sp'], $pdata['title'], $pdata['descr']));
@@ -891,11 +895,11 @@ if ($db) {
     $fresh = $srcAt > 0 && (time() - $srcAt < EPG_CACHE_TTL);
     $keysReady = epg_db_keys_ready($db, $guide);
 
-    if ($fresh && $keysReady && epg_db_has($db, $guide, $ids)) {
+    if ($srcAt > 0 && $fresh && $keysReady) {
         epg_db_serve(epg_db_output($db, $guide, $ids, $pastDays, $futureDays));
     }
 
-    if (epg_db_has($db, $guide, $ids)) {
+    if ($srcAt > 0 && epg_db_has($db, $guide, $ids)) {
         /* архив уже есть — отдаём сразу. Гид перечитываем в фоне только
            когда истёк TTL или новая таблица ключей ещё не заполнена. */
         $gz = epg_db_output($db, $guide, $ids, $pastDays, $futureDays);
@@ -915,10 +919,12 @@ if ($db) {
         epg_db_serve($gz);
     }
 
-    /* данных ещё нет — качаем синхронно под общим замком */
+    /* данных ещё нет (холодный старт или истёк TTL без совпадений) — качаем один раз под общим замком */
     $lock = @fopen($lockFile, 'c');
     if ($lock) @flock($lock, LOCK_EX);
-    if (epg_db_has($db, $guide, $ids)) {
+    $srcAtAfter = epg_db_src_at($db, $guide);
+    if ($srcAtAfter > 0 && (time() - $srcAtAfter < EPG_CACHE_TTL) && epg_db_keys_ready($db, $guide)) {
+        epg_db_expand_ids($db, $guide, $ids, $names);
         $gz = epg_db_output($db, $guide, $ids, $pastDays, $futureDays);
         if ($lock) { @flock($lock, LOCK_UN); @fclose($lock); }
         epg_db_serve($gz);
@@ -926,6 +932,7 @@ if ($db) {
     $ok = epg_db_ingest($db, $guide, $ids, $names);
     if ($lock) { @flock($lock, LOCK_UN); @fclose($lock); }
     if ($ok) {
+        epg_db_expand_ids($db, $guide, $ids, $names);
         epg_db_serve(epg_db_output($db, $guide, $ids, $pastDays, $futureDays));
     }
     /* база недоступна/гид не скачался — ниже старый путь через файловый кэш */

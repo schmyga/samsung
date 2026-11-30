@@ -225,6 +225,71 @@ var EPG = (function () {
         return attachChannelMeta(map, names, icons, idNames);
     }
 
+    /* Неблокирующий разбор XMLTV кусками по ~12–14 мс: пульт и AVPlay не
+       зависают даже при разборе мегабайтов текста на слабом процессоре ТВ. */
+    function parseXmltvAsync(text, from, to, want) {
+        return new Promise(function (resolve) {
+            var map = {};
+            var names = {}, icons = {}, idNames = {};
+            var w = buildWant(want);
+            var now = Date.now();
+            var pos = 0;
+            var len = text.length;
+
+            function step() {
+                var deadline = Date.now() + 12;
+                while (pos < len) {
+                    var c = text.indexOf('<channel', pos);
+                    var p = text.indexOf('<programme', pos);
+                    var at = -1, isCh = false;
+                    if (c >= 0 && (p < 0 || c < p)) { at = c; isCh = true; }
+                    else if (p >= 0) { at = p; }
+                    if (at < 0) { pos = len; break; }
+                    var close = isCh ? '</channel>' : '</programme>';
+                    var e = text.indexOf(close, at);
+                    if (e < 0) { pos = len; break; }
+                    var chunk = text.substring(at, e);
+                    pos = e + close.length;
+
+                    if (isCh) {
+                        var ch = parseChannelBlock(chunk);
+                        if (ch.id) {
+                            var list = [];
+                            for (var i = 0; i < ch.names.length; i++) {
+                                var kk = nameKeys(ch.names[i]);
+                                for (var q = 0; q < kk.length; q++) {
+                                    var n = kk[q];
+                                    if (!n) continue;
+                                    if (list.indexOf(n) < 0) list.push(n);
+                                    if (!Object.prototype.hasOwnProperty.call(names, n)) names[n] = ch.id;
+                                    else if (names[n] && names[n] !== ch.id) names[n] = '';
+                                    if (!w.all && w.names[n]) w.ids[ch.id] = 1;
+                                }
+                            }
+                            idNames[ch.id] = list;
+                            if (ch.icon && !icons[ch.id]) icons[ch.id] = ch.icon;
+                        }
+                    } else {
+                        var prog = programmeFrom(chunk, now);
+                        if (prog && (w.all || w.ids[prog.channel])) {
+                            if (prog.stop >= from && prog.start <= to) {
+                                var arr = map[prog.channel] || (map[prog.channel] = []);
+                                arr.push({ start: prog.start, stop: prog.stop, title: prog.title, desc: prog.desc });
+                            }
+                        }
+                    }
+
+                    if (Date.now() >= deadline) {
+                        setTimeout(step, 4);
+                        return;
+                    }
+                }
+                resolve(finishMap(map, names, icons, idNames));
+            }
+            setTimeout(step, 0);
+        });
+    }
+
     function parseXmltv(text, from, to) {
         var map = {};
         var now = Date.now();
@@ -251,8 +316,99 @@ var EPG = (function () {
     }
 
     /* Большой XMLTV (десятки мегабайт в gzip, сотни после распаковки) нельзя
-       разворачивать в строку на телевизоре. Разбираем потоково и оставляем
-       передачи только нужных каналов и ближайших дней. */
+       разворачивать в строку и разбирать синхронно на телевизоре. Распаковываем
+       и разбираем порциями через setTimeout, не блокируя главный поток. */
+    function parseXmltvStreamAsync(bytes, from, to, want) {
+        if (!window.pako || !window.pako.Inflate) {
+            var text = window.pako ? window.pako.inflate(bytes, { to: 'string' }) : utf8Decode(bytes);
+            return parseXmltvAsync(text, from, to, want);
+        }
+        return new Promise(function (resolve, reject) {
+            var map = {};
+            var names = {}, icons = {}, idNames = {};
+            var w = buildWant(want);
+            var now = Date.now();
+            var buf = '';
+
+            function handleBlock(chunk, isChannel) {
+                if (isChannel) {
+                    var ch = parseChannelBlock(chunk);
+                    if (!ch.id) return;
+                    var list = [];
+                    for (var i = 0; i < ch.names.length; i++) {
+                        var kk = nameKeys(ch.names[i]);
+                        for (var q = 0; q < kk.length; q++) {
+                            var n = kk[q];
+                            if (!n) continue;
+                            if (list.indexOf(n) < 0) list.push(n);
+                            if (!Object.prototype.hasOwnProperty.call(names, n)) names[n] = ch.id;
+                            else if (names[n] && names[n] !== ch.id) names[n] = '';
+                            if (!w.all && w.names[n]) w.ids[ch.id] = 1;
+                        }
+                    }
+                    idNames[ch.id] = list;
+                    if (ch.icon && !icons[ch.id]) icons[ch.id] = ch.icon;
+                    if (!w.all && w.ids[ch.id] && ch.icon) icons[ch.id] = ch.icon;
+                    return;
+                }
+                var prog = programmeFrom(chunk, now);
+                if (!prog) return;
+                if (w.all || w.ids[prog.channel]) {
+                    if (prog.stop < from || prog.start > to) return;
+                    var arr = map[prog.channel] || (map[prog.channel] = []);
+                    arr.push({ start: prog.start, stop: prog.stop, title: prog.title, desc: prog.desc });
+                }
+            }
+
+            function consume(textChunk) {
+                buf += textChunk;
+                var pos = 0;
+                while (true) {
+                    var c = buf.indexOf('<channel', pos);
+                    var p = buf.indexOf('<programme', pos);
+                    var at = -1, isCh = false;
+                    if (c >= 0 && (p < 0 || c < p)) { at = c; isCh = true; }
+                    else if (p >= 0) { at = p; }
+                    if (at < 0) { pos = Math.max(pos, buf.length - 128); break; }
+                    var close = isCh ? '</channel>' : '</programme>';
+                    var e = buf.indexOf(close, at);
+                    if (e < 0) { pos = at; break; }
+                    handleBlock(buf.substring(at, e), isCh);
+                    pos = e + close.length;
+                }
+                if (pos > 65536) buf = buf.substring(pos);
+            }
+
+            var inf = new window.pako.Inflate({ to: 'string', chunkSize: 65536 });
+            inf.onData = consume;
+            var offset = 0;
+            var stepBytes = 65536;
+
+            function pump() {
+                var deadline = Date.now() + 12;
+                try {
+                    while (offset < bytes.length) {
+                        var end = Math.min(offset + stepBytes, bytes.length);
+                        inf.push(bytes.subarray(offset, end), end >= bytes.length);
+                        offset = end;
+                        if (inf.err) {
+                            reject(new Error(inf.msg || 'inflate'));
+                            return;
+                        }
+                        if (offset < bytes.length && Date.now() >= deadline) {
+                            setTimeout(pump, 4);
+                            return;
+                        }
+                    }
+                    resolve(finishMap(map, names, icons, idNames));
+                } catch (err) {
+                    reject(err);
+                }
+            }
+            setTimeout(pump, 0);
+        });
+    }
+
     function parseXmltvStream(bytes, from, to, want) {
         var map = {};
         var names = {}, icons = {}, idNames = {};
@@ -334,23 +490,28 @@ var EPG = (function () {
         if (opts.body) reqOpts.body = opts.body;
         if (opts.headers) reqOpts.headers = opts.headers;
         var req = U.request(url, reqOpts).then(function (buf) {
-            pending[cacheKey] = null;
             var bytes = new Uint8Array(buf);
             var max = opts.maxBytes || 12582912;
             if (bytes.length > max) throw new Error('epgTooLarge');
             var gz = bytes.length > 2 && bytes[0] === 0x1f && bytes[1] === 0x8b;
             var now = Date.now();
-            var map;
-            if (gz && bytes.length > 1048576 && opts.want) {
-                map = parseXmltvStream(bytes, now - 14 * 86400000, now + 3 * 86400000,
-                    opts.want);
+            var from = now - 14 * 86400000;
+            var to = now + 3 * 86400000;
+            var pMap;
+            if (gz) {
+                pMap = parseXmltvStreamAsync(bytes, from, to, opts.want);
             } else {
-                var text = gz ? window.pako.inflate(bytes, { to: 'string' }) : utf8Decode(bytes);
-                map = parseXmltv(text, now - 14 * 86400000, now + 3 * 86400000);
+                var text = utf8Decode(bytes);
+                pMap = text.length > 65536
+                    ? parseXmltvAsync(text, from, to, opts.want)
+                    : Promise.resolve(parseXmltv(text, from, to));
             }
-            if (!opts.nocache) cache[cacheKey] = { at: now, map: map };
-            return map;
-        }, function (e) {
+            return pMap.then(function (map) {
+                pending[cacheKey] = null;
+                if (!opts.nocache) cache[cacheKey] = { at: Date.now(), map: map };
+                return map;
+            });
+        }).catch(function (e) {
             pending[cacheKey] = null;
             throw e;
         });
