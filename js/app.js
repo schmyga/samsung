@@ -151,7 +151,7 @@ var App = (function () {
             epgUrl: trim(p.epgUrl || p.epg || ''),
             catchupTemplate: trim(p.catchupTemplate || p.catchup || ''),
             posterBase: trim(p.posterBase || ''),
-            deviceMac: normMacValue(device && (device.macAddress || device.mac)),
+            deviceMac: normMacValue((device && (device.macAddress || device.mac)) || p.deviceMac || p.mac || ''),
             name: trim((device && device.name) || p.name || ''),
             portal: window.ANDROZON.portal
         };
@@ -480,9 +480,9 @@ var App = (function () {
         scheduleLiveEpg(provider);
         preloadLogos(liveItems.slice(0, 20));
         epgWarmP = ensureAddress().catch(function () {}).then(function () {
-            /* загружаем единую карту EPG по первому каналу, а строки в UI
-               подхватят её из кэша при отображении — без 400 одновременных промисов */
-            return prefetchEpg(liveItems.slice(0, 30), null);
+            /* прогреваем первую страницу из 100 каналов (две лёгкие пачки по 50),
+               чтобы при первом открытии списка каналов программа была уже в памяти */
+            return prefetchEpg(liveItems.slice(0, 100), null);
         }).catch(function () {
         }).then(function () {
             epgWarmP = null;
@@ -1338,6 +1338,11 @@ var App = (function () {
         if (changed && window.UI && UI.refreshLogos) UI.refreshLogos();
     }
 
+    function applyMapIcons(map) {
+        if (!map) return;
+        applyGuideIcons({ icons: map.__icons || {}, names: map.__names || {} });
+    }
+
     function loadGuideLogos() {
         /* Если работает серверный прокси epg.php, иконки каналов приходят
            вместе с программой — качать 512 КБ сырого XMLTV на телевизор не нужно. */
@@ -1542,8 +1547,8 @@ var App = (function () {
                         id: addr.id || '',
                         ids: singleIds,
                         names: String(ch.name || '').replace(/[\r\n]+/g, ' ').substring(0, 120),
-                        past: 0,
-                        future: 1
+                        past: 1,
+                        future: 2
                     })
                 }).then(function (map) {
                     applyMapIcons(map);
@@ -1576,6 +1581,7 @@ var App = (function () {
         return state.epgPending[key];
     }
 
+    var EPG_TTL = 25 * 60000;
     var EPG_DEEP_TTL = 6 * 3600000;
     var EPG_DEEP_MAX = 160;
 
@@ -1704,10 +1710,13 @@ var App = (function () {
         if (!proxy || !idsParam) return Promise.resolve(false);
         return ensureAddress().catch(function () { return state.address; }).then(function (addr) {
             if (!addr || !(addr.mac || addr.id)) return false;
-            var bkey = 'proxy-batch|' + U.hash(idsParam);
+            var bkey = 'proxy-batch|' + U.hash(idsParam + '|' + epgNamesParam(batch));
+            /* ВАЖНО: want здесь НЕ передаём! Сервер epg.php уже отфильтровал ровно
+               запрошенную пачку из 50 каналов (ответ крошечный, ~15–30 КБ). Если
+               передать want, клиентский фильтр отбросит передачи каналов, которые
+               на сервере сопоставились по транслиту/алиасу display-name или без шапки. */
             return EPG.load(proxy, {
                 key: bkey,
-                want: batch,
                 method: 'POST',
                 timeout: 45000,
                 maxBytes: 12582912,
@@ -1717,11 +1726,12 @@ var App = (function () {
                     id: addr.id || '',
                     ids: idsParam,
                     names: epgNamesParam(batch),
-                    past: 0,
-                    future: 1
+                    past: 1,
+                    future: 2
                 })
             }).then(function (map) {
                 applyMapIcons(map);
+                var matchedAny = false;
                 for (var i = 0; i < batch.length; i++) {
                     var ch = batch[i];
                     if (!ch) continue;
@@ -1733,12 +1743,13 @@ var App = (function () {
                         if (icon) ch.icon = icon;
                     }
                     if (list.length) {
+                        matchedAny = true;
                         state.epgCache[channelKey(ch)] = { at: Date.now(), list: list };
+                        if (typeof onChannel === 'function') onChannel(ch, list);
                     }
-                    if (typeof onChannel === 'function') onChannel(ch, list);
                 }
                 if (window.UI && UI.refreshLogos) UI.refreshLogos();
-                return true;
+                return matchedAny;
             }, function () {
                 return false;
             });
@@ -1746,35 +1757,61 @@ var App = (function () {
     }
 
     /* Строки видимых каналов красим до выбора. Если есть прокси-портал —
-       запрашиваем компактной пачкой только текущую страницу каналов (~80 шт.),
-       что гарантирует мгновенный ответ без провалов на огромных плейлистах. */
+       запрашиваем компактной пачкой текущую страницу каналов (~50 шт.), а если
+       в общем гиде портала какого-то канала нет — добираем из прямого гида/API. */
     function prefetchEpg(channels, onChannel) {
         if (!channels || !channels.length) return Promise.resolve();
         var xtream = !!(state.provider && state.provider.kind === 'xtream');
         var hasProxy = !!epgProxyUrl();
         var shared = !!(hasProxy || xmltvUrlFor(null));
-        var max = Math.min(channels.length, shared ? 120 : (xtream ? 12 : 120));
+        var max = Math.min(channels.length, shared ? 120 : (xtream ? 15 : 120));
         var list = channels.slice(0, max);
         if (hasProxy) {
-            /* Разбиваем по 60 каналов: каждый запрос лёгкий, быстрый и надёжный */
+            /* Разбиваем по 50 каналов: каждый запрос лёгкий, быстрый и надёжный */
             var chunks = [];
-            for (var c = 0; c < list.length; c += 60) chunks.push(list.slice(c, c + 60));
+            for (var c = 0; c < list.length; c += 50) chunks.push(list.slice(c, c + 50));
             var ci = 0;
             function nextChunk() {
                 if (ci >= chunks.length) return Promise.resolve();
                 var part = chunks[ci++];
-                return prefetchEpgBatch(part, onChannel).then(function (ok) {
-                    if (ok) return nextChunk();
-                    /* если портал недоступен — откатываемся к обычному пути */
-                    var fall = [];
+                return prefetchEpgBatch(part, onChannel).then(function () {
+                    /* для каналов пачки, которым портал ничего не нашёл (например,
+                       сторонний плейлист со своим гидом или Xtream API), тихо
+                       проверяем запасной источник без блокировки остальных */
+                    var missing = [];
                     for (var k = 0; k < part.length; k++) {
-                        (function (ch) {
-                            fall.push(epgFor(ch).then(function (epgList) {
-                                if (typeof onChannel === 'function') onChannel(ch, epgList);
-                            }, function () {}));
-                        })(part[k]);
+                        var mch = part[k];
+                        if (!mch) continue;
+                        var hit = state.epgCache[channelKey(mch)];
+                        if (hit && hit.list && hit.list.length) continue;
+                        missing.push(mch);
                     }
-                    return Promise.all(fall).then(nextChunk);
+                    if (!missing.length) return nextChunk();
+                    if (xmltvUrlFor(missing[0])) {
+                        return epgFor(missing[0]).catch(function () { return []; }).then(function (fl) {
+                            if (typeof onChannel === 'function') onChannel(missing[0], fl);
+                            var rest = [];
+                            for (var r = 1; r < missing.length; r++) {
+                                (function (ch) {
+                                    rest.push(epgFor(ch).then(function (el) {
+                                        if (typeof onChannel === 'function') onChannel(ch, el);
+                                    }, function () {}));
+                                })(missing[r]);
+                            }
+                            return Promise.all(rest).then(nextChunk);
+                        });
+                    }
+                    /* поштучный fallback только для первых видимых строк, чтобы не спамить */
+                    var mi = 0;
+                    var cap = Math.min(missing.length, 15);
+                    function nextMissing() {
+                        if (mi >= cap) return nextChunk();
+                        var ch = missing[mi++];
+                        return epgFor(ch).then(function (el) {
+                            if (typeof onChannel === 'function') onChannel(ch, el);
+                        }, function () {}).then(nextMissing, nextMissing);
+                    }
+                    return nextMissing();
                 });
             }
             return nextChunk();
@@ -2209,26 +2246,31 @@ var App = (function () {
             }
             return false;
         }
-        /* Для текущего канала сразу спрашиваем точечный epgDeepFor (1 канал —
-           отвечает мгновенно, даже пока общий список из 600+ каналов ещё грузится!),
-           а параллельно подхватываем из общего кэша epgFor. */
-        var deepHit = false;
-        epgDeepFor(channel).then(function (deepList) {
-            if (deepList && deepList.length) {
-                deepHit = true;
-                var ckey = channelKey(channel);
-                state.epgCache[ckey] = { at: Date.now(), list: deepList };
-                if (paintLiveOsd(deepList)) return;
-            }
-            if (!deepHit) UI.setPlayerNow('', 0);
-        }, function () {});
+        /* Для текущего канала сразу спрашиваем лёгкий epgFor (1–2 дня) или
+           уже загруженный кэш списка каналов, а если epgFor ничего не нашёл —
+           добираем через 14-дневный epgDeepFor (и обновляем также строку списка). */
+        var osdPainted = false;
+        var cachedNow = state.epgCache[channelKey(channel)];
+        if (cachedNow && cachedNow.list && cachedNow.list.length) {
+            osdPainted = paintLiveOsd(cachedNow.list);
+        }
         epgFor(channel).then(function (list2) {
-            if (deepHit) return;
-            if (!paintLiveOsd(list2) && !state.epgDeepPending[channelKey(channel)]) {
-                UI.setPlayerNow('', 0);
+            if (list2 && list2.length) {
+                if (paintLiveOsd(list2)) osdPainted = true;
+                if (window.UI && UI.paintChannelRowEpg) UI.paintChannelRowEpg(channel.id, list2);
+                return;
             }
+            return epgDeepFor(channel).then(function (deepList) {
+                if (deepList && deepList.length) {
+                    state.epgCache[channelKey(channel)] = { at: Date.now(), list: deepList };
+                    if (paintLiveOsd(deepList)) osdPainted = true;
+                    if (window.UI && UI.paintChannelRowEpg) UI.paintChannelRowEpg(channel.id, deepList);
+                    return;
+                }
+                if (!osdPainted) UI.setPlayerNow('', 0);
+            });
         }).catch(function () {
-            if (!deepHit && state.now && state.now.live && state.liveCtx &&
+            if (!osdPainted && state.now && state.now.live && state.liveCtx &&
                 String(state.liveCtx.id) === String(channel.id)) UI.setPlayerNow('', 0);
         });
     }
@@ -3091,6 +3133,15 @@ var App = (function () {
         ensureNew: ensureNew,
         vodTabs: vodTabs,
         epgFor: epgFor,
+        epgCached: function (ch) {
+            if (!ch) return null;
+            var key = channelKey(ch);
+            var hit = state.epgCache[key];
+            if (hit && hit.list && hit.list.length && Date.now() - hit.at < EPG_TTL) return hit.list;
+            var deep = state.epgDeepCache[key];
+            if (deep && deep.list && deep.list.length && Date.now() - deep.at < EPG_DEEP_TTL) return deep.list;
+            return null;
+        },
         epgDeepFor: epgDeepFor,
         prefetchEpg: prefetchEpg,
         canCatchup: canCatchup,

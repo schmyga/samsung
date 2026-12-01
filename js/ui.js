@@ -834,6 +834,19 @@ var UI = (function () {
         return box;
     }
 
+    function formatRowEpg(list) {
+        if (!list || !list.length) return '';
+        var nn = EPG.nowNext(list, Date.now());
+        /* в строке канала только текущая передача: следующую видно в EPG.
+           Если сейчас ничего не идёт — показываем ближайшую будущую,
+           она сама станет текущей, когда начнётся. */
+        var text = nn.now ? U.fmtClock(nn.now.start) + ' · ' + nn.now.title : '';
+        if (!text && nn.next) {
+            text = T('epg.soon', { t: U.fmtClock(nn.next.start) }) + ' · ' + nn.next.title;
+        }
+        return text;
+    }
+
     function renderLiveRow(item, idx) {
         var row = el('div', 'row');
         row.setAttribute('data-i', String(idx));
@@ -843,7 +856,8 @@ var UI = (function () {
 
         var txt = el('div', 'txt');
         txt.appendChild(channelNameEl('name', item));
-        var epg = el('span', 'epg', '');
+        var cachedEpg = app().epgCached ? app().epgCached(item) : null;
+        var epg = el('span', 'epg', cachedEpg ? formatRowEpg(cachedEpg) : '');
         epg.setAttribute('data-epg', '1');
         txt.appendChild(epg);
         row.appendChild(txt);
@@ -1144,17 +1158,11 @@ var UI = (function () {
 
     function paintRowEpg(chId, list) {
         var rows = qsa('#items .row');
-        var nn = EPG.nowNext(list, Date.now());
-        /* в строке канала только текущая передача: следующую видно в EPG.
-           Если сейчас ничего не идёт — показываем ближайшую будущую,
-           она сама станет текущей, когда начнётся. */
-        var text = nn.now ? U.fmtClock(nn.now.start) + ' · ' + nn.now.title : '';
-        if (!text && nn.next) {
-            text = T('epg.soon', { t: U.fmtClock(nn.next.start) }) + ' · ' + nn.next.title;
-        }
+        var text = formatRowEpg(list);
+        var idStr = String(chId || '');
         for (var i = 0; i < rows.length; i++) {
             var it = S.view[parseInt(rows[i].getAttribute('data-i'), 10)];
-            if (!it || it.id !== chId) continue;
+            if (!it || String(it.id || '') !== idStr) continue;
             var node = rows[i].getElementsByClassName('epg')[0];
             if (node) node.textContent = text || T('epg.noData');
             applyRowLogo(rows[i], it);
@@ -3431,6 +3439,7 @@ var UI = (function () {
         setProfileName: setProfileName,
         catalogUpdate: catalogUpdate,
         repaintArcDots: repaintArcDots,
+        paintChannelRowEpg: paintRowEpg,
         sortNewest: sortNewest,
         refresh: function () { reload(); },
         state: S

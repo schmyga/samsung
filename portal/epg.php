@@ -105,15 +105,25 @@ function epg_translit($s)
 /* Ключи имени для сравнения: точная нормализация, латинская запись и
    грубый «скелет» без гласных. Последний склеивает «Zvezda Plus» и
    «Звезда Плюс» даже при разной транслитерации. */
-function epg_name_keys($name)
+function epg_add_name_variants($raw, &$out)
 {
-    $n = epg_norm_name($name);
-    if ($n === '') return array();
-    $out = array('n' . $n);
+    $n = epg_norm_name($raw);
+    if ($n === '') return;
+    $out[] = 'n' . $n;
     $t = epg_translit($n);
     if ($t !== '') $out[] = 't' . $t;
     $v = preg_replace('/[aeiouyjw]+/', '', $t);
     if ($v !== null && strlen($v) >= 4) $out[] = 'v' . $v;
+}
+
+function epg_name_keys($name)
+{
+    $out = array();
+    epg_add_name_variants($name, $out);
+    $cleaned = epg_clean_title($name);
+    if ($cleaned !== '' && $cleaned !== $name) {
+        epg_add_name_variants($cleaned, $out);
+    }
     return array_values(array_unique($out));
 }
 
