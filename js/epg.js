@@ -47,10 +47,23 @@ var EPG = (function () {
         return String(s || '').toLowerCase().replace(/[^0-9a-zа-яёäöüß]+/g, '');
     }
 
-    /* «Рен ТВ» и «Рен ТВ HD» — один канал с одним id в гиде, но в плейлисте
-       качество часто указано только у половины версий. */
+    /* «Рен ТВ», «Рен ТВ HD», «RU: Рен ТВ (+2) [HEVC]» — один канал с одним id
+       в гиде, но сторонние плейлисты часто добавляют префикс страны, скобки,
+       часовой пояс и качество. */
+    function cleanChannelTitle(s) {
+        var str = String(s || '');
+        /* префикс страны/пакета: "RU: ", "DE | ", "VIP • ", "[RU] " */
+        str = str.replace(/^\s*(?:\[[a-zа-я0-9]{1,5}\]|\([a-zа-я0-9]{1,5}\)|[a-zа-я]{2,4}\s*[:|•»\-–—])\s*/i, '');
+        /* пометки качества/кодека/часового пояса в скобках и на хвосте */
+        str = str.replace(/\[[^\]]*\]/g, ' ');
+        str = str.replace(/\((?:[^)]*(?:hd|sd|4k|uhd|fhd|hevc|h\.?265|50fps|orig|ориг|\+\d+|\-\d+|мск|msk)[^)]*)\)/gi, ' ');
+        str = str.replace(/\s+[+\-]\d{1,2}(?:\s|$)/g, ' ');
+        str = str.replace(/\b(?:hevc|h\.?265|h\.?264|50fps|60fps|1080p|720p|orig|ориг)\b/gi, ' ');
+        return str;
+    }
+
     function stripQuality(n) {
-        return String(n || '').replace(/(?:fhd|uhd|hd|sd|4k)$/, '');
+        return String(n || '').replace(/(?:fhd|uhd|hd|sd|4k|hevc|50fps|orig)$/, '');
     }
 
     /* Гид может писать каналы латиницей («Zvezda»), а плейлист —
@@ -73,17 +86,28 @@ var EPG = (function () {
         return out;
     }
 
-    /* Варианты имени: как есть, латиницей и «скелет» без гласных.
-       Скелет склеивает «Звезда Плюс» и «Zvezda Plus» при разной
-       транслитерации. */
-    function nameKeys(s) {
-        var n = normName(s);
-        if (!n) return [];
-        var out = [n];
+    /* Варианты имени: как есть, очищенное от префиксов страны/скобок/поясов,
+       латиницей и «скелет» без гласных. Скелет склеивает «Звезда Плюс» и
+       «Zvezda Plus» при разной транслитерации. */
+    function addNameVariants(raw, out) {
+        var n = normName(raw);
+        if (!n) return;
+        if (out.indexOf(n) < 0) out.push(n);
+        var sq = stripQuality(n);
+        if (sq && sq.length >= 2 && out.indexOf(sq) < 0) out.push(sq);
         var t = translit(n);
         if (t && out.indexOf(t) < 0) out.push(t);
-        var v = t.replace(/[aeiouyjw]+/g, '');
+        var tsq = stripQuality(t);
+        if (tsq && tsq.length >= 2 && out.indexOf(tsq) < 0) out.push(tsq);
+        var v = tsq.replace(/[aeiouyjw]+/g, '');
         if (v && v.length >= 4 && out.indexOf(v) < 0) out.push(v);
+    }
+
+    function nameKeys(s) {
+        var out = [];
+        addNameVariants(s, out);
+        var cleaned = cleanChannelTitle(s);
+        if (cleaned && cleaned !== s) addNameVariants(cleaned, out);
         return out;
     }
 

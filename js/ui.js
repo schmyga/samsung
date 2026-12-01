@@ -3023,6 +3023,12 @@ var UI = (function () {
 
     function seekRelative(dir) {
         var ms = seekStepMs();
+        var delta = dir < 0 ? -ms : ms;
+        if (S.playerMedia && S.playerMedia.catchup && app().seekCatchupBy && app().seekCatchupBy(delta)) {
+            showOsd();
+            setPlayerHint((dir < 0 ? '−' : '+') + U.fmtTime(ms));
+            return;
+        }
         var pos = window.Player.position();
         var target = dir < 0 ? Math.max(0, pos - ms) : pos + ms;
         window.Player.seek(target);
@@ -3103,8 +3109,24 @@ var UI = (function () {
         if (code === K.LEFT) { seekRelative(-1); return true; }
         if (code === K.RIGHT) { seekRelative(1); return true; }
         var pos = window.Player.position();
-        if (code === K.REW) { window.Player.seek(Math.max(0, pos - 300000)); return true; }
-        if (code === K.FF) { window.Player.seek(pos + 300000); return true; }
+        if (code === K.REW) {
+            if (S.playerMedia && S.playerMedia.catchup && app().seekCatchupBy && app().seekCatchupBy(-300000)) {
+                showOsd();
+                setPlayerHint('−05:00');
+                return true;
+            }
+            window.Player.seek(Math.max(0, pos - 300000));
+            return true;
+        }
+        if (code === K.FF) {
+            if (S.playerMedia && S.playerMedia.catchup && app().seekCatchupBy && app().seekCatchupBy(300000)) {
+                showOsd();
+                setPlayerHint('+05:00');
+                return true;
+            }
+            window.Player.seek(pos + 300000);
+            return true;
+        }
         return true;
     }
 

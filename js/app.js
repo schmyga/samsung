@@ -644,6 +644,7 @@ var App = (function () {
             if (state.epgDiscovery === p) state.epgDiscovery = null;
             if (state.provider !== provider || !url || !state.data.live || state.data.live.epgUrl) return;
             state.data.live.epgUrl = url;
+            loadGuideLogos();
         });
     }
 
@@ -1508,6 +1509,7 @@ var App = (function () {
                     return apiFallback();
                 }
                 return EPG.load(direct, { want: want, maxBytes: 15728640 }).then(function (map) {
+                    applyMapIcons(map);
                     var list = listFrom(map);
                     return list.length ? list : apiFallback();
                 }, function () {
@@ -1524,8 +1526,14 @@ var App = (function () {
         if (proxy && idsParam && !proxyBad) {
             p = ensureAddress().catch(function () { return state.address; }).then(function (addr) {
                 if (!addr || !(addr.mac || addr.id)) return loadDirect();
+                /* ВАЖНО: для общего списка из сотен каналов (Sharavoz = 600+ каналов)
+                   нельзя просить past=14 одновременно для всех ids — такой gzip
+                   переваливает за лимит maxBytes, падает с epgTooLarge и оставляет
+                   список каналов и нижний бар с «Нет программы»! Для всех каналов
+                   сразу берём лёгкое окно past=1, future=3 (~2–4 МБ в gzip), а
+                   полный 14-дневный архив одного канала берёт epgDeepFor(ch). */
                 return EPG.load(proxy, {
-                    key: 'proxy-full',
+                    key: 'proxy-light',
                     method: 'POST',
                     timeout: 180000,
                     maxBytes: 25165824,
@@ -1535,28 +1543,17 @@ var App = (function () {
                         id: addr.id || '',
                         ids: idsParam,
                         names: epgNamesParam(want),
-                        /* Сразу запрашиваем полный горизонт на 3 дня вперёд и
-                           историю: парсинг в epg.js теперь асинхронный по чанкам
-                           и не тормозит интерфейс, зато при открытии гида сразу
-                           доступно полное расписание, а не только «сегодня–завтра». */
-                        past: 14,
+                        past: 1,
                         future: 3
                     })
                 }).then(function (map) {
+                    applyMapIcons(map);
                     var list = listFrom(map);
-                    if (list.length) {
-                        var nowTs = Date.now();
-                        var hasHistory = list[0] && list[0].start < nowTs - 6 * 3600000;
-                        state.epgDeepCache[key] = {
-                            at: hasHistory ? nowTs : (nowTs - EPG_DEEP_TTL + 45000),
-                            list: list
-                        };
-                        trimDeepCache();
-                        return list;
-                    }
-                    /* Если портал отдал валидную карту для остальных каналов,
-                       просто у этого канала нет программы в гиде — не дергаем
-                       прямой XMLTV на 50+ МБ ради каждого такого канала! */
+                    if (list.length) return list;
+                    /* Если у внешнего M3U-плейлиста есть свой url-tvg (direct),
+                       а в общем гиде портала этого канала не оказалось — добираем
+                       программу и логотипы из родного XMLTV провайдера. */
+                    if (direct) return loadDirect();
                     var mapHasData = map && Object.keys(map).length > 3;
                     return mapHasData ? apiFallback() : loadDirect();
                 }, function () {
@@ -1686,24 +1683,30 @@ var App = (function () {
         return state.epgDeepPending[key];
     }
 
-    /* Строки видимых каналов красим до выбора. Если есть общий XMLTV — грузим
-       его один раз на всех; иначе Xtream отвечает по одному каналу. */
+    /* Строки видимых каналов красим до выбора. Если есть прокси-портал или
+       общий XMLTV — грузим карту один раз на всех; иначе Xtream без гида
+       отвечает по одному каналу. */
     function prefetchEpg(channels, onChannel) {
         if (!channels || !channels.length) return Promise.resolve();
         var xtream = !!(state.provider && state.provider.kind === 'xtream');
-        var shared = !!xmltvUrlFor(null);
-        var max = Math.min(channels.length, shared ? 400 : (xtream ? 8 : 400));
+        var shared = !!(epgProxyUrl() || xmltvUrlFor(null));
+        var max = Math.min(channels.length, shared ? 400 : (xtream ? 12 : 400));
         var list = channels.slice(0, max);
         if (shared || !xtream) {
-            var all = [];
-            for (var i = 0; i < list.length; i++) {
-                (function (ch) {
-                    all.push(epgFor(ch).then(function (epgList) {
-                        if (typeof onChannel === 'function') onChannel(ch, epgList);
-                    }, function () {}));
-                })(list[i]);
-            }
-            return Promise.all(all);
+            /* сначала греем единую карту EPG по первому каналу одним запросом,
+               а затем быстро раздаём программу всем строкам списка */
+            return epgFor(list[0]).catch(function () { return []; }).then(function (firstList) {
+                if (typeof onChannel === 'function') onChannel(list[0], firstList);
+                var all = [];
+                for (var i = 1; i < list.length; i++) {
+                    (function (ch) {
+                        all.push(epgFor(ch).then(function (epgList) {
+                            if (typeof onChannel === 'function') onChannel(ch, epgList);
+                        }, function () {}));
+                    })(list[i]);
+                }
+                return Promise.all(all);
+            });
         }
         /* Xtream без XMLTV отвечает по одному каналу — не заваливаем сервер пачкой запросов. */
         return new Promise(function (resolve) {
@@ -1971,6 +1974,17 @@ var App = (function () {
     }
 
     function onTick(info) {
+        if (isCatchupPlaying()) {
+            var cp = catchupProgress();
+            if (cp) {
+                info = {
+                    position: cp.position,
+                    duration: cp.duration,
+                    live: false,
+                    paused: !!(info && info.paused)
+                };
+            }
+        }
         UI.updatePlayerProgress(info);
         if (!state.now || state.now.live || !state.now.key) return;
         var t = Date.now();
@@ -2290,6 +2304,91 @@ var App = (function () {
         playLive(channel, ctx.list);
     }
 
+    /* На части IPTV-серверов (Flussonic/Nimble/M3U с ?utc=… или .ts) Tizen AVPlay
+       отдаёт getDuration() === 0 и игнорирует av.seekTo(), потому что поток идёт
+       без VOD ENDLIST как timeshift с заданной секунды. Тогда перематываем
+       серверным смещением времени начала (?utc=… / index-…) без потери передачи! */
+    var catchupSeekTimer = null;
+
+    function isCatchupPlaying() {
+        return !!(state.now && state.now.catchup && state.catchupCtx && state.catchupCtx.channel && state.catchupCtx.prog);
+    }
+
+    function catchupProgress() {
+        var ctx = state.catchupCtx;
+        if (!isCatchupPlaying()) return null;
+        var prog = ctx.prog;
+        var startAbs = ctx.startAbs || prog.start;
+        var relPos = window.Player.position ? (window.Player.position() || 0) : 0;
+        var nativeDur = window.Player.duration ? (window.Player.duration() || 0) : 0;
+        var progDur = Math.max(0, (prog.stop || 0) - (prog.start || 0));
+        var offsetInProg = Math.max(0, startAbs - prog.start);
+        /* Если плеер уже открыл поток с середины (через серверную перемотку) или
+           сервер не отдал общую длительность (nativeDur <= 0), считаем позицию и
+           длительность относительно самой передачи. */
+        var useVirtual = ctx.serverSeeked || !(nativeDur > 10000);
+        return {
+            position: useVirtual ? (offsetInProg + relPos) : relPos,
+            duration: useVirtual ? progDur : nativeDur,
+            nativeSeekable: !ctx.serverSeeked && nativeDur > 10000
+        };
+    }
+
+    function seekCatchupBy(deltaMs) {
+        if (!isCatchupPlaying()) return false;
+        var ctx = state.catchupCtx;
+        var cp = catchupProgress();
+        if (cp && cp.nativeSeekable) {
+            var targetNative = Math.max(0, Math.min(cp.duration - 2000, cp.position + deltaMs));
+            window.Player.seek(targetNative);
+            return true;
+        }
+        /* Серверная перемотка архива: сдвигаем абсолютную метку времени и
+           переоткрываем поток с нужной секунды (поддерживает переходы и в соседнюю передачу). */
+        var baseAbs = ctx.pendingAbs !== undefined && ctx.pendingAbs !== null
+            ? ctx.pendingAbs
+            : ((ctx.startAbs || ctx.prog.start) + (window.Player.position() || 0));
+        var nowTs = Date.now();
+        var nextAbs = Math.max(ctx.prog.start, Math.min(nowTs - 5000, baseAbs + deltaMs));
+        /* Если мотаем назад раньше начала текущей передачи, а в расписании есть предыдущая — переходим в неё */
+        if (baseAbs + deltaMs < ctx.prog.start && ctx.schedule && ctx.schedule.length) {
+            var prev = programNear(ctx, baseAbs + deltaMs);
+            if (prev) {
+                ctx.prog = prev;
+                nextAbs = Math.max(prev.start, baseAbs + deltaMs);
+            }
+        } else if (baseAbs + deltaMs >= ctx.prog.stop && baseAbs + deltaMs < nowTs - 5000 && ctx.schedule && ctx.schedule.length) {
+            var nxt = programNear(ctx, baseAbs + deltaMs);
+            if (nxt) {
+                ctx.prog = nxt;
+                nextAbs = Math.max(nxt.start, baseAbs + deltaMs);
+            }
+        }
+        ctx.pendingAbs = nextAbs;
+        ctx.serverSeeked = true;
+        ctx.lastEdge = 0; /* сброс защиты от обрыва, чтобы откат назад не считался сбоем */
+        var progDur = Math.max(1000, (ctx.prog.stop || 0) - (ctx.prog.start || 0));
+        UI.updatePlayerProgress({
+            live: false,
+            position: Math.max(0, nextAbs - ctx.prog.start),
+            duration: progDur
+        });
+        if (catchupSeekTimer) clearTimeout(catchupSeekTimer);
+        catchupSeekTimer = setTimeout(function () {
+            catchupSeekTimer = null;
+            if (!isCatchupPlaying() || state.catchupCtx !== ctx) return;
+            var targetAbs = ctx.pendingAbs;
+            ctx.pendingAbs = null;
+            if (targetAbs === undefined || targetAbs === null) return;
+            if (targetAbs >= Date.now() - 5000) {
+                catchupBackLive(ctx.channel, ctx);
+                return;
+            }
+            playCatchupFast(ctx.channel, ctx.prog, targetAbs, ctx);
+        }, 550);
+        return true;
+    }
+
     function playCatchupFast(channel, prog, fromAbs, ctx) {
         if (!ctx || state.now !== ctx.now || !channel || !prog) return;
         var nowTs = Date.now();
@@ -2299,6 +2398,7 @@ var App = (function () {
         var changed = !ctx.prog || ctx.prog.start !== prog.start;
         ctx.prog = prog;
         ctx.startAbs = start;
+        if (start > prog.start + 2000) ctx.serverSeeked = true;
         var target = { start: start, stop: stop, title: prog.title, desc: prog.desc };
         var links = catchupLinks(channel, target, ctx);
         if (!links.length) { catchupBackLive(channel, ctx); return; }
@@ -2407,6 +2507,7 @@ var App = (function () {
     }
 
     function stopPlayer() {
+        if (catchupSeekTimer) { clearTimeout(catchupSeekTimer); catchupSeekTimer = null; }
         saveResume();
         state.playToken++;
         state.catchupCtx = null;
@@ -2898,6 +2999,7 @@ var App = (function () {
         playMovie: playMovie,
         playEpisode: playEpisode,
         playCatchup: playCatchup,
+        seekCatchupBy: seekCatchupBy,
         stopPlayer: stopPlayer,
         liveAdjacent: liveAdjacent,
         liveChannel: liveChannel,

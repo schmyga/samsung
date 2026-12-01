@@ -52,9 +52,21 @@ function epg_future_days($raw)
     return $n;
 }
 
-/* Имена каналов в плейлисте и в XMLTV часто отличаются только «HD/SD»,
-   а tvg-id у простых версий может отсутствовать. Сравниваем имена без
-   регистра, знаков и качественных приставок: «Рен ТВ» = «Рен ТВ HD». */
+/* Имена каналов в плейлисте и в XMLTV часто отличаются префиксом страны
+   («RU: », «DE | »), скобками («[HEVC]», «(+2)») или «HD/SD», а tvg-id у
+   простых версий может отсутствовать. Сравниваем и полное, и очищенное имя. */
+function epg_clean_title($s)
+{
+    $s = trim((string)$s);
+    if ($s === '') return '';
+    $s = preg_replace('/^\s*(?:\[[\p{L}\p{N}]{1,5}\]|\([\p{L}\p{N}]{1,5}\)|[\p{L}]{2,4}\s*[:|•»\-–—])\s*/iu', '', $s);
+    $s = preg_replace('/\[[^\]]*\]/u', ' ', (string)$s);
+    $s = preg_replace('/\((?:[^)]*(?:hd|sd|4k|uhd|fhd|hevc|h\.?265|50fps|orig|ориг|\+\d+|\-\d+|мск|msk)[^)]*)\)/iu', ' ', (string)$s);
+    $s = preg_replace('/\s+[+\-]\d{1,2}(?:\s|$)/u', ' ', (string)$s);
+    $s = preg_replace('/\b(?:hevc|h\.?265|h\.?264|50fps|60fps|1080p|720p|orig|ориг)\b/iu', ' ', (string)$s);
+    return trim((string)$s);
+}
+
 function epg_norm_name($s)
 {
     $s = trim((string)$s);
@@ -63,7 +75,7 @@ function epg_norm_name($s)
     else $s = strtolower($s);
     $s = preg_replace('/[^\p{L}\p{N}]+/u', '', $s);
     if ($s === null) return '';
-    $s = preg_replace('/(?:fhd|uhd|hd|sd|4k)$/u', '', $s);
+    $s = preg_replace('/(?:fhd|uhd|hd|sd|4k|hevc|50fps|orig)$/u', '', $s);
     return (string)$s;
 }
 

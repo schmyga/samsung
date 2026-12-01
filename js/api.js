@@ -503,10 +503,63 @@ var API = (function () {
     }
 
     /* Живой плейлист провайдера часто без url-tvg, а в соседнем vod.m3u8
-       (та же папка) EPG-ссылка указана. Забираем только шапку списка. */
+       или в стандартных XMLTV-адресах на том же домене EPG-ссылка есть. */
     function siblingVodUrl(url) {
         return String(url || '').replace(/([^\/?#]+)(\?[^#]*)?(#.*)?$/, 'vod.m3u8$2');
     }
+
+    M3U.prototype.discoverEpg = function (listUrl) {
+        var url = siblingVodUrl(listUrl);
+        var originMatch = /^(https?:\/\/[^\/?#]+)/i.exec(String(listUrl || ''));
+        var origin = originMatch ? originMatch[1] : '';
+        var p = (!url || url === listUrl)
+            ? Promise.resolve('')
+            : U.request(url, { type: 'text', timeout: 8000 }).then(function (text) {
+                return epgUrlFromText(text);
+            }, function () { return ''; });
+        return p.then(function (found) {
+            if (found || !origin) return found || '';
+            /* у части провайдеров (uplist/mylistbest и др.) гид лежит в корне домена как xmltv.xml.gz */
+            var candidates = [origin + '/xmltv.xml.gz', origin + '/epg.xml.gz'];
+            var idx = 0;
+            function probeNext() {
+                if (idx >= candidates.length) return Promise.resolve('');
+                var cand = candidates[idx++];
+                return new Promise(function (resolve) {
+                    var xhr = new XMLHttpRequest();
+                    var done = false;
+                    function finish(ok) {
+                        if (done) return;
+                        done = true;
+                        resolve(ok ? cand : '');
+                    }
+                    try { xhr.open('GET', cand, true); } catch (e) { finish(false); return; }
+                    try { xhr.setRequestHeader('Range', 'bytes=0-15'); } catch (e2) {}
+                    xhr.responseType = 'arraybuffer';
+                    xhr.timeout = 5000;
+                    xhr.onreadystatechange = function () {
+                        if (xhr.readyState === 2 && xhr.status && xhr.status !== 200 && xhr.status !== 206) {
+                            try { xhr.abort(); } catch (e3) {}
+                            finish(false);
+                        }
+                    };
+                    xhr.onload = function () {
+                        if (xhr.status === 200 || xhr.status === 206) {
+                            var b = xhr.response ? new Uint8Array(xhr.response) : null;
+                            var isGzOrXml = b && b.length >= 2 &&
+                                ((b[0] === 0x1f && b[1] === 0x8b) || b[0] === 0x3c);
+                            finish(!!isGzOrXml);
+                        } else finish(false);
+                    };
+                    xhr.onerror = xhr.ontimeout = xhr.onabort = function () { finish(false); };
+                    try { xhr.send(); } catch (e4) { finish(false); }
+                }).then(function (hit) {
+                    return hit ? hit : probeNext();
+                });
+            }
+            return probeNext();
+        });
+    };
 
     function parseM3U(text, asVod, base) {
         var lines = String(text || '').replace(/^\uFEFF/, '').split(/\r?\n/);
@@ -630,14 +683,6 @@ var API = (function () {
         });
     };
 
-    M3U.prototype.discoverEpg = function (listUrl) {
-        var url = siblingVodUrl(listUrl);
-        if (!url || url === listUrl) return Promise.resolve('');
-        return U.request(url, { type: 'text', timeout: 8000 }).then(function (text) {
-            return epgUrlFromText(text);
-        }, function () { return ''; });
-    };
-
     M3U.prototype.loadList = function (list, timeout) {
         var p = U.request(list.url, { type: 'text', timeout: timeout || 30000 }).then(function (text) {
             var parsed = parseM3U(text, false, list.url);
@@ -755,8 +800,8 @@ var API = (function () {
         return item.url || '';
     };
 
-    /* У M3U-плейлистов программа часто лежит рядом: get.php -> xmltv.php
-       с теми же логином и паролем. */
+    /* M3U-плейлисты вида /playlists/uplist/.../playlist.m3u8 или get.php:
+       программа часто лежит рядом (xmltv.php или epg.xml.gz). */
     M3U.prototype.xmltvUrl = function () {
         if (this.p && this.p.epgUrl) return this.p.epgUrl;
         for (var i = 0; i < this.lists.length; i++) {
@@ -783,23 +828,38 @@ var API = (function () {
         var sUnix = Math.floor(prog.start / 1000);
         var eUnix = Math.floor(prog.stop / 1000);
         var src = channel.catchupSource;
+        var baseUrl = String(channel.url || '');
+        var q = baseUrl.indexOf('?') >= 0 ? '&' : '?';
+        var noQuery = baseUrl.split('?')[0];
+        var queryTail = baseUrl.indexOf('?') >= 0 ? baseUrl.substring(baseUrl.indexOf('?')) : '';
 
         if (src) {
-            out.push(applyTemplate(src.indexOf('http') === 0 ? src : channel.url + src, channel, prog, this));
+            out.push(applyTemplate(src.indexOf('http') === 0 ? src : baseUrl + src, channel, prog, this));
         }
         var scheme = String(channel.catchup || '').toLowerCase();
-        var q = channel.url.indexOf('?') >= 0 ? '&' : '?';
 
-        if (scheme === 'flussonic' || scheme === 'fs') {
-            out.push(channel.url + '/timeshift/' + U.flussonicDate(prog.start) + '/' + durSec);
+        /* Flussonic / Nimble / uplist (mylistbest и аналоги): архив часто отдаётся
+           путями index-<utc>-<dur>.m3u8, archive-<utc>-<dur>.m3u8 или timeshift_abs-<utc>.m3u8 */
+        var fluIndex = noQuery.replace(/\/(?:index|mono|playlist|video)\.m3u8$/i,
+            '/index-' + sUnix + '-' + durSec + '.m3u8') + queryTail;
+        var fluArch = noQuery.replace(/\/(?:index|mono|playlist|video)\.m3u8$/i,
+            '/archive-' + sUnix + '-' + durSec + '.m3u8') + queryTail;
+
+        if (scheme === 'flussonic' || scheme === 'fs' || scheme === 'flussonic-hls') {
+            if (fluIndex !== baseUrl) out.push(fluIndex);
+            if (fluArch !== baseUrl) out.push(fluArch);
+            out.push(baseUrl + '/timeshift/' + U.flussonicDate(prog.start) + '/' + durSec);
         }
-        /* utc/lutc — схема Xtream-совместимых серверов: отдают VOD-плейлист архива.
-           Остальные варианты оставляем как запасные; перед показом клиент
-           проверяет, что ответ действительно архивный, а не прямой эфир. */
-        out.push(channel.url + q + 'utc=' + sUnix + '&lutc=' + eUnix);
-        out.push(channel.url + q + 'start=' + U.xcDate(prog.start) + '&end=' + U.xcDate(prog.stop));
-        out.push(channel.url + q + 'start=' + sUnix + '&end=' + eUnix);
-        out.push(channel.url + q + 'duration=' + durMin + '&timestamp=' + sUnix);
+        /* utc/lutc — схема Xtream/Flussonic/mylistbest: отдают архивный плейлист. */
+        out.push(baseUrl + q + 'utc=' + sUnix + '&lutc=' + eUnix);
+        if (fluIndex !== baseUrl) out.push(fluIndex);
+        if (fluArch !== baseUrl) out.push(fluArch);
+        out.push(baseUrl + q + 'start=' + U.xcDate(prog.start) + '&end=' + U.xcDate(prog.stop));
+        out.push(baseUrl + q + 'start=' + sUnix + '&end=' + eUnix);
+        out.push(baseUrl + q + 'duration=' + durMin + '&timestamp=' + sUnix);
+        if (this.p && this.p.catchupTemplate) {
+            out.push(applyTemplate(this.p.catchupTemplate, channel, prog, this));
+        }
         return unique(out);
     };
 
