@@ -522,34 +522,73 @@ var UI = (function () {
             applyData(tab, keepCat ? S.catIdx : 0);
             primeTab(tab);
         }, function () {
-            /* Сеть на старте бывает ещё не готова: не пугаем сообщением,
-               делаем одну тихую повторную попытку, а ошибку покажем только
-               если и она не удалась. */
+            /* Сеть на старте или сервер видеотеки бывает перегружен: делаем
+               две тихие повторные попытки с паузой, прежде чем показать ошибку. */
             loadingStop();
             applyData(tab, 0);
-            setTimeout(function () {
-                if (S.tab !== tab || S.screen !== 'browse') return;
-                app().ensureTab(tab).then(function () {
+            function retryTab(attempt) {
+                setTimeout(function () {
                     if (S.tab !== tab || S.screen !== 'browse') return;
-                    applyData(tab, true);
-                    primeTab(tab);
-                }, function (e) {
-                    if (S.tab !== tab || S.screen !== 'browse') return;
-                    toast((e && e.message) || T('err.load'), true);
-                });
-            }, 2200);
+                    if (!app().isLoaded(tab)) loading(T('loading.tab', { name: tabName(tab).toLowerCase() }));
+                    app().ensureTab(tab).then(function () {
+                        loadingStop();
+                        if (S.tab !== tab || S.screen !== 'browse') return;
+                        applyData(tab, true);
+                        primeTab(tab);
+                    }, function (e) {
+                        loadingStop();
+                        if (S.tab !== tab || S.screen !== 'browse') return;
+                        if (attempt < 2) {
+                            retryTab(attempt + 1);
+                            return;
+                        }
+                        toast((e && e.message) || T('err.load'), true);
+                    });
+                }, attempt === 0 ? 1500 : 3000);
+            }
+            retryTab(0);
         });
     }
 
-    /* Пустая вкладка видеотеки сама запускает подкачку каталога: иначе
-       первые минуты после включения список стоит пустым, пока фоновый
-       обход не докачает категории, и выглядит как «фильмов нет». */
+    /* Пустая вкладка видеотеки сразу подгружает первую непустую категорию
+       с индикатором загрузки, а следом в фоне запускает докачку остального
+       каталога: так первый заход в «Фильмы» или «Сериалы» открывает постеры
+       за 1–2 секунды вместо пустого экрана или зависшего сканирования. */
     function primeTab(tab) {
         if (tab === 'live' || !app().ensureNew || !app().scanInfo) return;
         if ((app().items(tab) || []).length) return;
         var si = app().scanInfo(tab);
-        if (si.running || si.done) return;
-        app().ensureNew(tab).catch(function () {});
+        if (si.running) return;
+        var list = app().cats ? (app().cats(tab) || []) : [];
+        if (!list.length || !app().isLazy || !app().isLazy(tab) || !app().ensureCat) {
+            if (!si.done) app().ensureNew(tab).catch(function () {});
+            return;
+        }
+        loading(T('loading.tab', { name: tabName(tab).toLowerCase() }));
+        var idx = 0;
+        function loadFirstNonEmpty() {
+            if (S.tab !== tab || S.screen !== 'browse') {
+                loadingStop();
+                return;
+            }
+            if ((app().items(tab) || []).length || idx >= list.length || idx >= 5) {
+                loadingStop();
+                if ((app().items(tab) || []).length) {
+                    applyFilter(true);
+                    if (!overlayOpen()) focusZone();
+                }
+                app().ensureNew(tab).catch(function () {});
+                return;
+            }
+            var c = list[idx++];
+            if (!c || !c.id) { loadFirstNonEmpty(); return; }
+            app().ensureCat(tab, c.id).then(function () {
+                loadFirstNonEmpty();
+            }, function () {
+                loadFirstNonEmpty();
+            });
+        }
+        loadFirstNonEmpty();
     }
 
     function reload() {
@@ -1149,14 +1188,23 @@ var UI = (function () {
     }
 
     /* Плейлист мог умолчать про архив — проверяем видимые каналы по
-       одному, не открывая их: точки появляются сами. */
+       одному, не открывая их: точки появляются сами. В первые 25 секунд
+       после запуска или пока закрыт список поверх плеера не дергаем десятки
+       .m3u8-запросов, чтобы не нагружать сеть и процессор телевизора. */
     var probeCatchupBusy = false;
+    var uiCreatedAt = Date.now();
     function probeVisibleCatchup() {
         if (S.tab !== 'live' || !S.view.length || !app().probeCatchup) return;
+        if (S.playerOpen && !S.browseOver) return;
         if (probeCatchupBusy) return;
+        var waitStartup = Math.max(0, 25000 - (Date.now() - uiCreatedAt));
+        if (waitStartup > 0) {
+            setTimeout(probeVisibleCatchup, waitStartup + 200);
+            return;
+        }
         var rows = qsa('#items .row');
         var list = [];
-        for (var i = 0; i < rows.length; i++) {
+        for (var i = 0; i < rows.length && list.length < 18; i++) {
             var it = S.view[parseInt(rows[i].getAttribute('data-i'), 10)];
             if (it && !it.archiveProbed && !app().canCatchup(it)) list.push(it);
         }
@@ -1164,16 +1212,16 @@ var UI = (function () {
         probeCatchupBusy = true;
         var idx = 0;
         function next() {
-            if (S.tab !== 'live' || idx >= list.length) {
+            if (S.tab !== 'live' || (S.playerOpen && !S.browseOver) || idx >= list.length) {
                 probeCatchupBusy = false;
                 return;
             }
             var ch = list[idx++];
             app().probeCatchup(ch).then(function (ok) {
                 if (ok) repaintArcDots();
-                setTimeout(next, 600);
+                setTimeout(next, 1400);
             }, function () {
-                setTimeout(next, 600);
+                setTimeout(next, 1400);
             });
         }
         next();
@@ -2975,6 +3023,12 @@ var UI = (function () {
 
     function seekRelative(dir) {
         var ms = seekStepMs();
+        var delta = dir < 0 ? -ms : ms;
+        if (S.playerMedia && S.playerMedia.catchup && app().seekCatchupBy && app().seekCatchupBy(delta)) {
+            showOsd();
+            setPlayerHint((dir < 0 ? '−' : '+') + U.fmtTime(ms));
+            return;
+        }
         var pos = window.Player.position();
         var target = dir < 0 ? Math.max(0, pos - ms) : pos + ms;
         window.Player.seek(target);
@@ -3055,8 +3109,24 @@ var UI = (function () {
         if (code === K.LEFT) { seekRelative(-1); return true; }
         if (code === K.RIGHT) { seekRelative(1); return true; }
         var pos = window.Player.position();
-        if (code === K.REW) { window.Player.seek(Math.max(0, pos - 300000)); return true; }
-        if (code === K.FF) { window.Player.seek(pos + 300000); return true; }
+        if (code === K.REW) {
+            if (S.playerMedia && S.playerMedia.catchup && app().seekCatchupBy && app().seekCatchupBy(-300000)) {
+                showOsd();
+                setPlayerHint('−05:00');
+                return true;
+            }
+            window.Player.seek(Math.max(0, pos - 300000));
+            return true;
+        }
+        if (code === K.FF) {
+            if (S.playerMedia && S.playerMedia.catchup && app().seekCatchupBy && app().seekCatchupBy(300000)) {
+                showOsd();
+                setPlayerHint('+05:00');
+                return true;
+            }
+            window.Player.seek(pos + 300000);
+            return true;
+        }
         return true;
     }
 
