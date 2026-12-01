@@ -144,17 +144,32 @@ var U = (function () {
             xhr.onload = function () {
                 if (finished) return;
                 if (xhr.status < 200 || xhr.status >= 300) { fail(tr('err.http', { code: xhr.status })); return; }
-                var data;
                 if (opts.type === 'json') {
-                    try { data = JSON.parse(xhr.responseText); }
-                    catch (e) { fail(tr('err.json')); return; }
-                } else if (opts.type === 'arraybuffer') {
-                    data = xhr.response;
-                } else {
-                    data = xhr.responseText;
+                    var raw = xhr.responseText;
+                    /* Большой JSON (каталог фильмов/сериалов на 5–15 МБ) разбираем
+                       в следующем кадре, чтобы не зажимать поток нативного сетевого
+                       колбэка Tizen. */
+                    if (raw && raw.length > 524288) {
+                        setTimeout(function () {
+                            if (finished) return;
+                            try {
+                                var parsed = JSON.parse(raw);
+                                finished = true;
+                                resolve(parsed);
+                            } catch (e) { fail(tr('err.json')); }
+                        }, 0);
+                        return;
+                    }
+                    try {
+                        var data = JSON.parse(raw);
+                        finished = true;
+                        resolve(data);
+                    } catch (e) { fail(tr('err.json')); }
+                    return;
                 }
+                var out = opts.type === 'arraybuffer' ? xhr.response : xhr.responseText;
                 finished = true;
-                resolve(data);
+                resolve(out);
             };
             xhr.onerror = function () { fail(tr('err.network')); };
             xhr.ontimeout = function () { fail(tr('err.timeout')); };

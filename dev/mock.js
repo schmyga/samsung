@@ -241,9 +241,10 @@
     }
 
     /* XMLTV с id каналов, не совпадающими с tvg-id: проверка поиска по display-name. */
-    function epgXml(withIcons, pastDays) {
+    function epgXml(withIcons, pastDays, futureDays) {
         var base = Math.floor(Date.now() / 1800000) * 1800000;
         var deep = pastDays > 2;
+        var futHours = Math.max(4, Math.min(3, futureDays === undefined ? 3 : futureDays) * 24);
         var out = ['<?xml version="1.0" encoding="UTF-8"?>', '<tv>'];
         var i, k;
         for (i = 0; i < 120; i++) {
@@ -254,13 +255,13 @@
         }
         for (i = 0; i < 120; i++) {
             if (deep) {
-                /* архив: по часу на передачу, до 14 дней назад, как на портале */
+                /* архив и программа вперёд до 3 дней, как на портале */
                 var hoursBack = Math.min(pastDays, 14) * 24;
-                for (k = -hoursBack; k <= 48; k++) {
+                for (k = -hoursBack; k <= futHours; k += 2) {
                     var hs = base + k * 3600000;
-                    out.push('<programme start="' + xmlTime(hs) + '" stop="' + xmlTime(hs + 3600000) +
+                    out.push('<programme start="' + xmlTime(hs) + '" stop="' + xmlTime(hs + 7200000) +
                         '" channel="xml' + i + '"><title>' + xmlEsc(channelName(i)) +
-                        ' · архив ' + (k + 1) + '</title><desc>Демо-архив</desc></programme>');
+                        ' · эфир ' + (k + 1) + '</title><desc>Демо-программа</desc></programme>');
                 }
             } else {
                 for (k = -2; k <= 4; k++) {
@@ -745,7 +746,8 @@
                 return Promise.reject(new Error('mock: 400 bad_mac'));
             }
             var pm = /(?:^|&)past=(\d+)/.exec(pbody);
-            var xml = epgXml(true, pm ? parseInt(pm[1], 10) : 2);
+            var fm = /(?:^|&)future=(\d+)/.exec(pbody);
+            var xml = epgXml(true, pm ? parseInt(pm[1], 10) : 2, fm ? parseInt(fm[1], 10) : 3);
             return gzipBuffer(xml);
         }
         if (u.indexOf(M24J_HOST) === 0) return mockM24Json(u);
