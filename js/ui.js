@@ -2105,15 +2105,22 @@ var UI = (function () {
                 : T('epg.count', { n: S.epgList.length });
             renderEpg();
         }
-        /* Сразу показываем текущую программу из кэша, а накопленный архив
-           подставляем поверх, когда портал его отдаст. */
-        app().epgFor(channel).then(function (list) {
-            if (list && list.length) paintEpg(list, false);
-        }, function () {});
+        /* Чтобы в первые секунды в окне EPG не мелькал огрызок «только сегодня
+           и завтра» из лёгкого кэша списка каналов, сразу запрашиваем полное
+           14-дневное расписание канала (оно уже прогрето при переключении,
+           либо приходит от портала за долю секунды для одного канала). */
         var deepFor = app().epgDeepFor || app().epgFor;
+        var lightFallbackTimer = setTimeout(function () {
+            if (!S.epgOpen || token !== S.epgReq || deepDone) return;
+            app().epgFor(channel).then(function (list) {
+                if (list && list.length) paintEpg(list, false);
+            }, function () {});
+        }, 1200);
         deepFor(channel).then(function (list) {
+            clearTimeout(lightFallbackTimer);
             paintEpg(list, true);
         }, function () {
+            clearTimeout(lightFallbackTimer);
             if (!S.epgOpen || token !== S.epgReq) return;
             if (!S.epgList.length) qs('#epg-sub').textContent = T('epg.unavailable');
             renderEpg();

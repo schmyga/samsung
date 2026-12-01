@@ -400,7 +400,7 @@ var EPG = (function () {
                     handleBlock(buf.substring(at, e), isCh);
                     pos = e + close.length;
                 }
-                if (pos > 65536) buf = buf.substring(pos);
+                if (pos > 0) buf = buf.substring(pos);
             }
 
             var inf = new window.pako.Inflate({ to: 'string', chunkSize: 65536 });
@@ -486,7 +486,7 @@ var EPG = (function () {
                 handleBlock(buf.substring(at, e), isCh);
                 pos = e + close.length;
             }
-            if (pos > 65536) buf = buf.substring(pos);
+            if (pos > 0) buf = buf.substring(pos);
         }
 
         if (!window.pako || !window.pako.Inflate) {
