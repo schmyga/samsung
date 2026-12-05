@@ -2477,7 +2477,12 @@ var App = (function () {
         return {
             position: useVirtual ? (offsetInProg + relPos) : relPos,
             duration: useVirtual ? progDur : nativeDur,
-            nativeSeekable: !ctx.serverSeeked && nativeDur > 10000
+            /* M3U-архивы часто притворяются обычным VOD и сообщают duration,
+               но Samsung AVPlay игнорирует seekTo для такого HLS. Для M3U
+               всегда перематываем серверной временной меткой; нативный seek
+               оставляем Xtream/VOD, где это действительно файл. */
+            nativeSeekable: state.provider && state.provider.kind !== 'm3u' &&
+                !ctx.serverSeeked && nativeDur > 10000
         };
     }
 

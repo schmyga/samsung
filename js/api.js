@@ -827,14 +827,24 @@ var API = (function () {
         var durMin = Math.max(1, Math.round(durSec / 60));
         var sUnix = Math.floor(prog.start / 1000);
         var eUnix = Math.floor(prog.stop / 1000);
-        var src = channel.catchupSource;
+        var src = String(channel.catchupSource || '').replace(/&amp;/gi, '&');
         var baseUrl = String(channel.url || '');
         var q = baseUrl.indexOf('?') >= 0 ? '&' : '?';
         var noQuery = baseUrl.split('?')[0];
         var queryTail = baseUrl.indexOf('?') >= 0 ? baseUrl.substring(baseUrl.indexOf('?')) : '';
+        var nowUnix = Math.floor(Date.now() / 1000);
 
         if (src) {
-            out.push(applyTemplate(src.indexOf('http') === 0 ? src : baseUrl + src, channel, prog, this));
+            var templated = applyTemplate(src, channel, prog, this);
+            /* catchup-source бывает полным URL, query-добавкой (?utc=…),
+               абсолютным путём (/archive/…) или относительным путём. */
+            if (/^https?:\/\//i.test(templated)) out.push(templated);
+            else if (templated.charAt(0) === '?' || templated.charAt(0) === '&') {
+                out.push(baseUrl + (templated.charAt(0) === '?' && baseUrl.indexOf('?') >= 0
+                    ? '&' + templated.substring(1) : templated));
+            } else {
+                out.push(absoluteUrl(templated, baseUrl));
+            }
         }
         var scheme = String(channel.catchup || '').toLowerCase();
 
@@ -850,7 +860,10 @@ var API = (function () {
             if (fluArch !== baseUrl) out.push(fluArch);
             out.push(baseUrl + '/timeshift/' + U.flussonicDate(prog.start) + '/' + durSec);
         }
-        /* utc/lutc — схема Xtream/Flussonic/mylistbest: отдают архивный плейлист. */
+        /* utc/lutc — схема Xtream/Flussonic/mylistbest. У одних серверов lutc —
+           текущее серверное время, у других конец запрошенного окна; поддерживаем
+           обе формы, причём распространённую uplist/mylistbest ставим первой. */
+        out.push(baseUrl + q + 'utc=' + sUnix + '&lutc=' + nowUnix);
         out.push(baseUrl + q + 'utc=' + sUnix + '&lutc=' + eUnix);
         if (fluIndex !== baseUrl) out.push(fluIndex);
         if (fluArch !== baseUrl) out.push(fluArch);
@@ -1810,6 +1823,7 @@ var API = (function () {
     function applyTemplate(tpl, channel, prog, provider) {
         var sUnix = Math.floor(prog.start / 1000);
         var eUnix = Math.floor(prog.stop / 1000);
+        var nowUnix = Math.floor(Date.now() / 1000);
         var url = channel.url || '';
         var isXtream = provider && provider.kind === 'xtream';
         if (isXtream) url = provider.streamUrl(channel);
@@ -1821,17 +1835,33 @@ var API = (function () {
             '{utc}': String(sUnix),
             '{lutc}': String(eUnix),
             '{timestamp}': String(sUnix),
+            '{now}': String(nowUnix),
+            '{offset}': String(Math.max(0, nowUnix - sUnix)),
             '{duration}': String(Math.max(1, Math.round((prog.stop - prog.start) / 1000))),
             '{durm}': String(Math.max(1, Math.round((prog.stop - prog.start) / 60000))),
             '{host}': provider ? (provider.host || '') : '',
             '{user}': provider ? (provider.p.user || '') : '',
             '{pass}': provider ? (provider.p.pass || '') : ''
         };
-        var out = tpl;
-        for (var k in map) {
-            if (Object.prototype.hasOwnProperty.call(map, k)) {
-                out = out.split(k).join(map[k]);
+        var out = String(tpl || '').replace(/&amp;/gi, '&');
+        /* IPTV M3U catchup standard: ${start}/${timestamp} are Unix seconds.
+           Наши старые {start}/{end} остаются датами Xtream (Y-m-d:H-i). */
+        var dollarMap = {
+            '${start}': String(sUnix),
+            '${end}': String(eUnix),
+            '${timestamp}': String(nowUnix),
+            '${now}': String(nowUnix),
+            '${offset}': String(Math.max(0, nowUnix - sUnix)),
+            '${duration}': String(Math.max(1, eUnix - sUnix))
+        };
+        var dk;
+        for (dk in dollarMap) {
+            if (Object.prototype.hasOwnProperty.call(dollarMap, dk)) {
+                out = out.split(dk).join(dollarMap[dk]);
             }
+        }
+        for (var k in map) {
+            if (Object.prototype.hasOwnProperty.call(map, k)) out = out.split(k).join(map[k]);
         }
         return out;
     }
