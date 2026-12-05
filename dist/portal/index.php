@@ -2,10 +2,10 @@
 /*
  * Публичная страница портала: клиент без логина вводит MAC, выбирает
  * провайдера (Sharavoz) с ключом либо добавляет свои плейлисты ТВ и
- * плейлист с фильмами. Ниже — очистка всех списков по MAC и заявка на
- * активацию.
- * Страница ничего не запоминает: ни сессии, ни cookie. Заявка попадает
- * в devices.json, телевизор забирает её при ближайшем опросе (20 секунд).
+ * плейлист с фильмами. Ниже — очистка всех списков по MAC и постоянная
+ * активация одноразовым шестизначным кодом администратора.
+ * Страница ничего не запоминает: ни сессии, ни cookie. Настройки и статус
+ * попадают в devices.json, телевизор забирает их при ближайшем опросе.
  *
  * Формы защищены скрытым подписанным токеном, одноразовым номером,
  * вопросом «я не робот» и лимитом попыток на IP.
@@ -65,11 +65,16 @@ $TXT = array(
         'clear_ok' => 'All playlists have been deleted. The license is preserved. The TV clears within 20 seconds.',
         'clear_notfound' => 'MAC not found. Check the address.',
         'act_title' => 'Activation',
-        'act_hint' => 'Request activation — the license is bound to this TV. Trial: 7 days.',
-        'act_btn' => 'Activate',
-        'act_ok' => 'Activation request accepted. Support will activate the device and contact you.',
+        'act_hint' => 'Enter the 6-digit code issued by the administrator. The code is valid for 30 minutes and activates one TV permanently.',
+        'act_code' => 'Activation code',
+        'act_code_ph' => '6 digits',
+        'act_btn' => 'Activate permanently',
+        'act_ok' => 'Done! This TV is activated permanently.',
         'act_already' => 'This device is already activated.',
         'act_notfound' => 'MAC not found. Add playlists first or check the address.',
+        'act_code_invalid' => 'The activation code is invalid.',
+        'act_code_expired' => 'The activation code has expired. Ask the administrator for a new code.',
+        'act_code_used' => 'This activation code has already been used.',
         'placeholder_mac' => '00:1A:2B:3C:4D:5E',
         'placeholder_key' => 'XXXX-XXXX-XXXX',
         'placeholder_pl' => 'https://provider.example/playlist.m3u?token=...',
@@ -119,11 +124,16 @@ $TXT = array(
         'clear_ok' => 'Alle Playlists wurden gelöscht. Die Lizenz bleibt erhalten. Der Fernseher wird innerhalb von 20 Sekunden geleert.',
         'clear_notfound' => 'MAC nicht gefunden. Prüfen Sie die Adresse.',
         'act_title' => 'Aktivierung',
-        'act_hint' => 'Senden Sie die Aktivierungsanfrage — die Lizenz wird an diesen Fernseher gebunden. Testphase: 7 Tage.',
-        'act_btn' => 'Aktivieren',
-        'act_ok' => 'Aktivierungsanfrage angenommen. Der Support aktiviert das Gerät und kontaktiert Sie.',
+        'act_hint' => 'Geben Sie den 6-stelligen Code des Administrators ein. Er gilt 30 Minuten und aktiviert genau einen Fernseher dauerhaft.',
+        'act_code' => 'Aktivierungscode',
+        'act_code_ph' => '6 Ziffern',
+        'act_btn' => 'Dauerhaft aktivieren',
+        'act_ok' => 'Fertig! Dieser Fernseher ist dauerhaft aktiviert.',
         'act_already' => 'Dieses Gerät ist bereits aktiviert.',
         'act_notfound' => 'MAC nicht gefunden. Tragen Sie zuerst Playlists ein oder prüfen Sie die Adresse.',
+        'act_code_invalid' => 'Der Aktivierungscode ist ungültig.',
+        'act_code_expired' => 'Der Aktivierungscode ist abgelaufen. Fordern Sie einen neuen Code an.',
+        'act_code_used' => 'Dieser Aktivierungscode wurde bereits verwendet.',
         'placeholder_mac' => '00:1A:2B:3C:4D:5E',
         'placeholder_key' => 'XXXX-XXXX-XXXX',
         'placeholder_pl' => 'https://anbieter.example/playlist.m3u?token=...',
@@ -173,11 +183,16 @@ $TXT = array(
         'clear_ok' => 'Все плейлисты удалены. Лицензия сохранена. Телевизор очистится в течение 20 секунд.',
         'clear_notfound' => 'MAC не найден. Проверьте адрес.',
         'act_title' => 'Активация',
-        'act_hint' => 'Отправьте заявку — лицензия привяжется к этому ТВ. Пробный период — 7 дней.',
-        'act_btn' => 'Активировать',
-        'act_ok' => 'Заявка на активацию принята. Поддержка активирует устройство и свяжется с вами.',
+        'act_hint' => 'Введите 6-значный код, полученный у администратора. Код действует 30 минут и навсегда активирует только один телевизор.',
+        'act_code' => 'Код активации',
+        'act_code_ph' => '6 цифр',
+        'act_btn' => 'Активировать навсегда',
+        'act_ok' => 'Готово! Этот телевизор активирован навсегда.',
         'act_already' => 'Это устройство уже активировано.',
         'act_notfound' => 'MAC не найден. Сначала добавьте плейлисты или проверьте адрес.',
+        'act_code_invalid' => 'Неверный код активации.',
+        'act_code_expired' => 'Срок действия кода истёк. Получите новый код у администратора.',
+        'act_code_used' => 'Этот код активации уже использован.',
         'placeholder_mac' => '00:1A:2B:3C:4D:5E',
         'placeholder_key' => 'XXXX-XXXX-XXXX',
         'placeholder_pl' => 'https://provider.example/playlist.m3u?token=...',
@@ -205,6 +220,7 @@ $vodIn = '';
 $listIn = array('');
 $clearMac = '';
 $actMac = '';
+$actCode = '';
 
 $isUrl = function ($u) {
     return (bool)preg_match('~^https?://[^\s]+$~i', $u);
@@ -290,6 +306,7 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
         }
     } elseif ($action === 'activate') {
         $actMac = clean_str($_POST['act_mac'] ?? '', 60);
+        $actCode = preg_replace('/\D+/', '', (string)($_POST['act_code'] ?? ''));
         if ($honey) {
             $actOk = true;
         } else {
@@ -300,20 +317,33 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
             } elseif (!$dev) {
                 $errAct = $T['act_notfound'];
             } else {
-                /* Пока это только заявка: активацию выполняет поддержка
-                   в админ-панели. Уже активированному устройству заявка
-                   не нужна — показываем это клиенту. */
                 if (!empty($dev['activated'])) {
                     $actOk = true;
                     $actAlready = true;
                     $actMac = '';
+                    $actCode = '';
+                } elseif (!preg_match('/^\d{6}$/', $actCode)) {
+                    $errAct = $T['act_code_invalid'];
                 } else {
-                    $dev['activation_requested'] = time();
-                    if (device_put($dev)) {
-                        $actOk = true;
-                        $actMac = '';
-                    } else {
-                        $errAct = $T['err_save'];
+                    /* Код помечается использованным атомарно: даже два
+                       одновременных запроса не активируют два устройства. */
+                    $claim = activation_code_claim($actCode, (string)$dev['mac']);
+                    if ($claim === 'expired') $errAct = $T['act_code_expired'];
+                    elseif ($claim === 'used') $errAct = $T['act_code_used'];
+                    elseif ($claim !== 'ok') $errAct = $claim === 'error' ? $T['err_save'] : $T['act_code_invalid'];
+                    else {
+                        $dev['activated'] = true;
+                        $dev['activated_at'] = time();
+                        $dev['activation_requested'] = 0;
+                        $dev['activation_method'] = 'code';
+                        if (device_put($dev)) {
+                            $actOk = true;
+                            $actMac = '';
+                            $actCode = '';
+                        } else {
+                            activation_code_unclaim($actCode, (string)$dev['mac']);
+                            $errAct = $T['err_save'];
+                        }
                     }
                 }
             }
@@ -377,14 +407,11 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
                 /* провайдер не занимает место среди пяти своих списков */
                 $playlists = array_slice($playlists, 0, $prov ? 6 : 5);
 
-                /* EPG провайдера: глобальная настройка портала всё равно
-                   важнее и подставится в epg.php. Если у провайдера своего
-                   EPG нет — сохраняем прежний epgUrl устройства, иначе
-                   после любого сохранения «Нет программы». */
+                /* EPG Sharavoz хранится отдельно от общего EPG портала.
+                   Для собственных плейлистов epgUrl намеренно очищаем: им
+                   epg.php выдаст общий гайд, а не оставшийся от провайдера. */
                 $provEpg = $prov ? provider_apply($prov['epg'], $providerKey, $mac) : '';
-                $epgUrl = $provEpg !== ''
-                    ? $provEpg
-                    : (string)($oldProfile['epgUrl'] ?? '');
+                $epgUrl = $provEpg !== '' ? $provEpg : '';
 
                 /* Видеотека в новой заявке заменяет старую целиком:
                    провайдер подставляет свой шаблон, без провайдера —
@@ -431,6 +458,9 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
                         'vodKey' => $vodK,
                         'vodAuth' => 'basic',
                         'epgUrl' => $epgUrl,
+                        'provider' => $prov ? $providerIn : '',
+                        'providerKey' => $prov ? $providerKey : '',
+                        'providerMac' => $prov ? $mac : '',
                         'catchupTemplate' => '',
                     );
                     $device = array(
@@ -770,6 +800,11 @@ button[type=submit]:hover { background: linear-gradient(180deg, #ffffff 0%, #e3d
         <label for="act_mac"><?= e($T['mac']) ?></label>
         <input id="act_mac" name="act_mac" type="text" value="<?= e($actMac) ?>" maxlength="60"
                placeholder="<?= e($T['placeholder_mac']) ?>">
+
+        <label for="act_code"><?= e($T['act_code']) ?></label>
+        <input id="act_code" name="act_code" type="text" value="<?= e($actCode) ?>" maxlength="6"
+               inputmode="numeric" pattern="[0-9]{6}" autocomplete="one-time-code"
+               placeholder="<?= e($T['act_code_ph']) ?>">
 
         <label class="captcha" for="act_human">
             <input id="act_human" name="human" type="checkbox" value="1">
