@@ -217,81 +217,6 @@ function activation_codes_list()
 
 /* ---------------- запросы активации через Telegram ---------------- */
 
-function notification_config()
-{
-    static $cfgN = null;
-    if ($cfgN !== null) return $cfgN;
-    $file = data_dir() . '/notifications.php';
-    $cfgN = is_file($file) ? require $file : array();
-    return is_array($cfgN) ? $cfgN : array();
-}
-
-function smtp_read_reply($fp)
-{
-    $reply = '';
-    while (($line = fgets($fp, 1024)) !== false) {
-        $reply .= $line;
-        if (strlen($line) < 4 || $line[3] === ' ') break;
-    }
-    return (int)substr($reply, 0, 3);
-}
-
-function smtp_command($fp, $command, $codes)
-{
-    if ($command !== '') fwrite($fp, $command . "\r\n");
-    $code = smtp_read_reply($fp);
-    return in_array($code, (array)$codes, true);
-}
-
-/* Минимальный SMTP-клиент без внешних библиотек — подходит Hostinger
-   smtp.hostinger.com:465 SSL и не зависит от настройки PHP mail(). */
-function notification_send_email($to, $approved, $lang)
-{
-    if (!filter_var($to, FILTER_VALIDATE_EMAIL)) return false;
-    $c = notification_config();
-    $host = trim((string)($c['smtp_host'] ?? ''));
-    $port = (int)($c['smtp_port'] ?? 465);
-    $user = trim((string)($c['smtp_user'] ?? ''));
-    $pass = (string)($c['smtp_password'] ?? '');
-    $from = trim((string)($c['from_email'] ?? $user));
-    $fromName = trim((string)($c['from_name'] ?? 'AndrozonTV'));
-    $security = strtolower(trim((string)($c['smtp_security'] ?? 'ssl')));
-    if ($host === '' || $user === '' || $pass === '' || !filter_var($from, FILTER_VALIDATE_EMAIL)) return false;
-    $target = ($security === 'ssl' ? 'ssl://' : '') . $host . ':' . $port;
-    $fp = @stream_socket_client($target, $errno, $errstr, 15, STREAM_CLIENT_CONNECT);
-    if (!$fp) return false;
-    stream_set_timeout($fp, 15);
-    $ok = smtp_command($fp, '', array(220)) && smtp_command($fp, 'EHLO iptv.androzon.de', array(250));
-    if ($ok && $security === 'tls') {
-        $ok = smtp_command($fp, 'STARTTLS', array(220)) && @stream_socket_enable_crypto($fp, true, STREAM_CRYPTO_METHOD_TLS_CLIENT);
-        if ($ok) $ok = smtp_command($fp, 'EHLO iptv.androzon.de', array(250));
-    }
-    if ($ok) $ok = smtp_command($fp, 'AUTH LOGIN', array(334)) &&
-        smtp_command($fp, base64_encode($user), array(334)) && smtp_command($fp, base64_encode($pass), array(235));
-    if ($ok) $ok = smtp_command($fp, 'MAIL FROM:<' . $from . '>', array(250)) &&
-        smtp_command($fp, 'RCPT TO:<' . $to . '>', array(250, 251)) && smtp_command($fp, 'DATA', array(354));
-    if ($ok) {
-        $texts = array(
-            'ru' => array('Активация AndrozonTV', $approved ? 'Ваш телевизор успешно активирован навсегда.' : 'Ваш запрос на активацию отклонён.'),
-            'de' => array('AndrozonTV Aktivierung', $approved ? 'Ihr Fernseher wurde dauerhaft aktiviert.' : 'Ihre Aktivierungsanfrage wurde abgelehnt.'),
-            'en' => array('AndrozonTV activation', $approved ? 'Your TV has been activated permanently.' : 'Your activation request was rejected.'),
-        );
-        $t = $texts[isset($texts[$lang]) ? $lang : 'en'];
-        $subject = '=?UTF-8?B?' . base64_encode($t[0]) . '?=';
-        $name = '=?UTF-8?B?' . base64_encode($fromName) . '?=';
-        $body = str_replace("\n", "\r\n", $t[1] . "\n\nAndrozonTV\nhttps://iptv.androzon.de");
-        $headers = 'From: ' . $name . ' <' . $from . ">\r\n" .
-            'To: <' . $to . ">\r\nSubject: " . $subject . "\r\n" .
-            "MIME-Version: 1.0\r\nContent-Type: text/plain; charset=UTF-8\r\nContent-Transfer-Encoding: 8bit\r\n" .
-            'Date: ' . date(DATE_RFC2822) . "\r\nMessage-ID: <" . bin2hex(random_bytes(12)) . '@iptv.androzon.de>';
-        fwrite($fp, $headers . "\r\n\r\n" . preg_replace('/^\./m', '..', $body) . "\r\n.\r\n");
-        $ok = smtp_read_reply($fp) === 250;
-    }
-    @smtp_command($fp, 'QUIT', array(221, 250));
-    fclose($fp);
-    return $ok;
-}
-
 function telegram_config()
 {
     static $cfgT = null;
@@ -331,7 +256,7 @@ function activation_requests_file() { return data_dir() . '/activation_requests.
 function activation_request_public_sig($id) { return substr(hash_hmac('sha256', 'public|' . $id, portal_secret()), 0, 32); }
 function activation_request_action_sig($id, $action) { return substr(hash_hmac('sha256', $action . '|' . $id, portal_secret()), 0, 12); }
 
-function activation_request_create($mac, $contact, $lang = 'en')
+function activation_request_create($mac)
 {
     $file = activation_requests_file();
     $fp = @fopen($file, 'c+');
@@ -342,8 +267,6 @@ function activation_request_create($mac, $contact, $lang = 'en')
     foreach ($rows as &$old) {
         if (is_array($old) && (string)($old['mac'] ?? '') === (string)$mac &&
             (string)($old['status'] ?? '') === 'pending' && $now - (int)($old['created_at'] ?? 0) < 86400) {
-            $old['contact'] = $contact;
-            $old['lang'] = in_array($lang, array('en', 'de', 'ru'), true) ? $lang : 'en';
             activation_codes_write_locked($fp, $rows);
             $row = $old;
             unset($old);
@@ -353,8 +276,7 @@ function activation_request_create($mac, $contact, $lang = 'en')
     }
     unset($old);
     $id = bin2hex(random_bytes(8));
-    $row = array('id' => $id, 'mac' => (string)$mac, 'contact' => (string)$contact,
-        'lang' => in_array($lang, array('en', 'de', 'ru'), true) ? $lang : 'en',
+    $row = array('id' => $id, 'mac' => (string)$mac,
         'created_at' => $now, 'status' => 'pending', 'decided_at' => 0);
     $rows[] = $row;
     if (count($rows) > 500) $rows = array_slice($rows, -500);
@@ -378,7 +300,6 @@ function activation_request_notify($row)
     if ($chat === '') return false;
     $id = (string)$row['id'];
     $text = "Новый запрос активации\n\nMAC/ID: " . (string)$row['mac'] .
-        "\nEmail: " . ((string)$row['contact'] !== '' ? (string)$row['contact'] : 'не указан') .
         "\nВремя: " . date('d.m.Y H:i:s', (int)$row['created_at']) . "\n\nСтатус: ⏳ ОЖИДАЕТ";
     $keys = array('inline_keyboard' => array(array(
         array('text' => '✅ Активировать', 'callback_data' => 'ar:approve:' . $id . ':' . activation_request_action_sig($id, 'approve')),
@@ -420,16 +341,6 @@ function activation_request_decide($id, $action)
     unset($row);
     @flock($fp, LOCK_UN); fclose($fp);
     return $result;
-}
-
-function activation_request_send_result_email($id)
-{
-    $row = activation_request_get($id);
-    if (!$row) return false;
-    $status = (string)($row['status'] ?? '');
-    if ($status !== 'approved' && $status !== 'rejected') return false;
-    return notification_send_email((string)($row['contact'] ?? ''), $status === 'approved',
-        (string)($row['lang'] ?? 'en'));
 }
 
 function telegram_setup_webhook($baseUrl)
