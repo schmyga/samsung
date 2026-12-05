@@ -65,11 +65,14 @@ $TXT = array(
         'clear_ok' => 'All playlists have been deleted. The license is preserved. The TV clears within 20 seconds.',
         'clear_notfound' => 'MAC not found. Check the address.',
         'act_title' => 'Activation',
-        'act_hint' => 'Enter the 6-digit code issued by the administrator. The code is valid for 30 minutes and activates one TV permanently.',
-        'act_code' => 'Activation code',
-        'act_code_ph' => '6 digits',
-        'act_btn' => 'Activate permanently',
-        'act_ok' => 'Done! This TV is activated permanently.',
+        'act_hint' => 'Enter the MAC/ID and your email or phone. The administrator will receive the request in Telegram.',
+        'act_contact' => 'Email or phone',
+        'act_contact_ph' => 'Contact for reply',
+        'act_btn' => 'Request activation',
+        'act_ok' => 'Request sent. Keep this page open — the result will appear automatically.',
+        'act_wait' => 'Waiting for the administrator’s decision…',
+        'act_approved' => 'Done! This TV is activated permanently.',
+        'act_rejected' => 'The activation request was rejected.',
         'act_already' => 'This device is already activated.',
         'act_notfound' => 'MAC not found. Add playlists first or check the address.',
         'act_code_invalid' => 'The activation code is invalid.',
@@ -124,11 +127,14 @@ $TXT = array(
         'clear_ok' => 'Alle Playlists wurden gelöscht. Die Lizenz bleibt erhalten. Der Fernseher wird innerhalb von 20 Sekunden geleert.',
         'clear_notfound' => 'MAC nicht gefunden. Prüfen Sie die Adresse.',
         'act_title' => 'Aktivierung',
-        'act_hint' => 'Geben Sie den 6-stelligen Code des Administrators ein. Er gilt 30 Minuten und aktiviert genau einen Fernseher dauerhaft.',
-        'act_code' => 'Aktivierungscode',
-        'act_code_ph' => '6 Ziffern',
-        'act_btn' => 'Dauerhaft aktivieren',
-        'act_ok' => 'Fertig! Dieser Fernseher ist dauerhaft aktiviert.',
+        'act_hint' => 'Geben Sie MAC/ID und E-Mail oder Telefon ein. Der Administrator erhält die Anfrage in Telegram.',
+        'act_contact' => 'E-Mail oder Telefon',
+        'act_contact_ph' => 'Kontakt für Rückmeldung',
+        'act_btn' => 'Aktivierung anfragen',
+        'act_ok' => 'Anfrage gesendet. Lassen Sie diese Seite geöffnet — das Ergebnis erscheint automatisch.',
+        'act_wait' => 'Warten auf die Entscheidung des Administrators…',
+        'act_approved' => 'Fertig! Dieser Fernseher ist dauerhaft aktiviert.',
+        'act_rejected' => 'Die Aktivierungsanfrage wurde abgelehnt.',
         'act_already' => 'Dieses Gerät ist bereits aktiviert.',
         'act_notfound' => 'MAC nicht gefunden. Tragen Sie zuerst Playlists ein oder prüfen Sie die Adresse.',
         'act_code_invalid' => 'Der Aktivierungscode ist ungültig.',
@@ -183,11 +189,14 @@ $TXT = array(
         'clear_ok' => 'Все плейлисты удалены. Лицензия сохранена. Телевизор очистится в течение 20 секунд.',
         'clear_notfound' => 'MAC не найден. Проверьте адрес.',
         'act_title' => 'Активация',
-        'act_hint' => 'Введите 6-значный код, полученный у администратора. Код действует 30 минут и навсегда активирует только один телевизор.',
-        'act_code' => 'Код активации',
-        'act_code_ph' => '6 цифр',
-        'act_btn' => 'Активировать навсегда',
-        'act_ok' => 'Готово! Этот телевизор активирован навсегда.',
+        'act_hint' => 'Введите MAC/ID и email или телефон. Администратор получит запрос в Telegram.',
+        'act_contact' => 'Email или телефон',
+        'act_contact_ph' => 'Контакт для ответа',
+        'act_btn' => 'Запросить активацию',
+        'act_ok' => 'Запрос отправлен. Не закрывайте страницу — результат появится автоматически.',
+        'act_wait' => 'Ожидаем решение администратора…',
+        'act_approved' => 'Готово! Этот телевизор активирован навсегда.',
+        'act_rejected' => 'Запрос на активацию отклонён.',
         'act_already' => 'Это устройство уже активировано.',
         'act_notfound' => 'MAC не найден. Сначала добавьте плейлисты или проверьте адрес.',
         'act_code_invalid' => 'Неверный код активации.',
@@ -220,7 +229,8 @@ $vodIn = '';
 $listIn = array('');
 $clearMac = '';
 $actMac = '';
-$actCode = '';
+$actContact = '';
+$activationRequest = null;
 
 $isUrl = function ($u) {
     return (bool)preg_match('~^https?://[^\s]+$~i', $u);
@@ -306,7 +316,7 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
         }
     } elseif ($action === 'activate') {
         $actMac = clean_str($_POST['act_mac'] ?? '', 60);
-        $actCode = preg_replace('/\D+/', '', (string)($_POST['act_code'] ?? ''));
+        $actContact = clean_str($_POST['act_contact'] ?? '', 200);
         if ($honey) {
             $actOk = true;
         } else {
@@ -314,35 +324,30 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
             $dev = $mac !== '' ? device_find($mac) : null;
             if ($mac === '') {
                 $errAct = $T['err_mac'];
-            } elseif (!$dev) {
-                $errAct = $T['act_notfound'];
             } else {
-                if (!empty($dev['activated'])) {
-                    $actOk = true;
-                    $actAlready = true;
-                    $actMac = '';
-                    $actCode = '';
-                } elseif (!preg_match('/^\d{6}$/', $actCode)) {
-                    $errAct = $T['act_code_invalid'];
-                } else {
-                    /* Код помечается использованным атомарно: даже два
-                       одновременных запроса не активируют два устройства. */
-                    $claim = activation_code_claim($actCode, (string)$dev['mac']);
-                    if ($claim === 'expired') $errAct = $T['act_code_expired'];
-                    elseif ($claim === 'used') $errAct = $T['act_code_used'];
-                    elseif ($claim !== 'ok') $errAct = $claim === 'error' ? $T['err_save'] : $T['act_code_invalid'];
-                    else {
-                        $dev['activated'] = true;
-                        $dev['activated_at'] = time();
-                        $dev['activation_requested'] = 0;
-                        $dev['activation_method'] = 'code';
-                        if (device_put($dev)) {
-                            $actOk = true;
-                            $actMac = '';
-                            $actCode = '';
-                        } else {
-                            activation_code_unclaim($actCode, (string)$dev['mac']);
+                /* Активация не зависит от наличия плейлистов: при первом
+                   запросе создаём пустую карточку устройства. */
+                if (!$dev) {
+                    $dev = array('mac' => $mac, 'name' => '', 'status' => 'active',
+                        'activated' => false, 'activated_at' => 0, 'activation_requested' => time(),
+                        'profile' => array('kind' => 'm3u', 'playlists' => array(), 'liveUrl' => ''),
+                        'aliases' => array(), 'note' => '', 'first_seen' => time(), 'source' => 'activation');
+                    if (!device_put($dev)) { $errAct = $T['err_save']; $dev = null; }
+                }
+                if ($dev && $errAct === '') {
+                    if (!empty($dev['activated'])) {
+                        $actOk = true;
+                        $actAlready = true;
+                    } else {
+                        $dev['activation_requested'] = time();
+                        device_put($dev);
+                        $activationRequest = activation_request_create((string)$dev['mac'], $actContact);
+                        if (!$activationRequest) $errAct = $T['err_save'];
+                        elseif (!activation_request_notify($activationRequest)) {
                             $errAct = $T['err_save'];
+                            $activationRequest = null;
+                        } else {
+                            $actOk = true;
                         }
                     }
                 }
@@ -789,6 +794,15 @@ button[type=submit]:hover { background: linear-gradient(180deg, #ffffff 0%, #e3d
     <?php if ($actOk): ?>
         <div class="msg ok"><?= e($actAlready ? $T['act_already'] : $T['act_ok']) ?></div>
     <?php endif; ?>
+    <?php if ($activationRequest):
+        $requestId = (string)$activationRequest['id'];
+        $requestSig = activation_request_public_sig($requestId);
+    ?>
+        <div id="activation-result" class="msg" style="background:#20252a;border:1px solid #59636d;color:#eef1f4;"
+             data-url="activation.php?id=<?= e($requestId) ?>&amp;sig=<?= e($requestSig) ?>"
+             data-wait="<?= e($T['act_wait']) ?>" data-approved="<?= e($T['act_approved']) ?>"
+             data-rejected="<?= e($T['act_rejected']) ?>"><?= e($T['act_wait']) ?></div>
+    <?php endif; ?>
     <?php if ($errAct !== ''): ?>
         <div class="msg err"><?= e($errAct) ?></div>
     <?php endif; ?>
@@ -801,10 +815,9 @@ button[type=submit]:hover { background: linear-gradient(180deg, #ffffff 0%, #e3d
         <input id="act_mac" name="act_mac" type="text" value="<?= e($actMac) ?>" maxlength="60"
                placeholder="<?= e($T['placeholder_mac']) ?>">
 
-        <label for="act_code"><?= e($T['act_code']) ?></label>
-        <input id="act_code" name="act_code" type="text" value="<?= e($actCode) ?>" maxlength="6"
-               inputmode="numeric" pattern="[0-9]{6}" autocomplete="one-time-code"
-               placeholder="<?= e($T['act_code_ph']) ?>">
+        <label for="act_contact"><?= e($T['act_contact']) ?></label>
+        <input id="act_contact" name="act_contact" type="text" value="<?= e($actContact) ?>" maxlength="200"
+               autocomplete="email" placeholder="<?= e($T['act_contact_ph']) ?>">
 
         <label class="captcha" for="act_human">
             <input id="act_human" name="human" type="checkbox" value="1">
@@ -917,6 +930,28 @@ button[type=submit]:hover { background: linear-gradient(180deg, #ffffff 0%, #e3d
     if (sel) {
         sel.addEventListener('change', syncProvider);
         syncProvider();
+    }
+
+    /* После отправки запроса карточка сама получает решение из Telegram. */
+    var activationResult = document.getElementById('activation-result');
+    if (activationResult && window.fetch) {
+        var statusUrl = activationResult.getAttribute('data-url');
+        function checkActivation() {
+            fetch(statusUrl, { cache: 'no-store' }).then(function (r) { return r.json(); }).then(function (res) {
+                if (!res || !res.ok) { setTimeout(checkActivation, 5000); return; }
+                if (res.status === 'approved') {
+                    activationResult.textContent = activationResult.getAttribute('data-approved');
+                    activationResult.className = 'msg ok';
+                } else if (res.status === 'rejected') {
+                    activationResult.textContent = activationResult.getAttribute('data-rejected');
+                    activationResult.className = 'msg err';
+                } else {
+                    activationResult.textContent = activationResult.getAttribute('data-wait');
+                    setTimeout(checkActivation, 5000);
+                }
+            }).catch(function () { setTimeout(checkActivation, 7000); });
+        }
+        setTimeout(checkActivation, 2500);
     }
 })();
 </script>

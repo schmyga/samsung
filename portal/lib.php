@@ -215,6 +215,145 @@ function activation_codes_list()
     return array_slice($rows, 0, 50);
 }
 
+/* ---------------- запросы активации через Telegram ---------------- */
+
+function telegram_config()
+{
+    static $cfgT = null;
+    if ($cfgT !== null) return $cfgT;
+    $file = data_dir() . '/telegram.php';
+    $cfgT = is_file($file) ? require $file : array();
+    return is_array($cfgT) ? $cfgT : array();
+}
+
+function telegram_call($method, $params)
+{
+    $c = telegram_config();
+    $token = trim((string)($c['bot_token'] ?? ''));
+    if ($token === '') return false;
+    $body = http_build_query($params);
+    $ctx = stream_context_create(array('http' => array(
+        'method' => 'POST', 'timeout' => 12, 'ignore_errors' => true,
+        'header' => "Content-Type: application/x-www-form-urlencoded\r\nContent-Length: " . strlen($body) . "\r\n",
+        'content' => $body,
+    )));
+    $raw = @file_get_contents('https://api.telegram.org/bot' . $token . '/' . $method, false, $ctx);
+    $res = json_decode((string)$raw, true);
+    return is_array($res) && !empty($res['ok']) ? ($res['result'] ?? true) : false;
+}
+
+function telegram_answer_callback($id, $text)
+{
+    if ($id !== '') telegram_call('answerCallbackQuery', array('callback_query_id' => $id, 'text' => $text));
+}
+
+function telegram_edit_message($chatId, $messageId, $text)
+{
+    telegram_call('editMessageText', array('chat_id' => $chatId, 'message_id' => $messageId, 'text' => $text));
+}
+
+function activation_requests_file() { return data_dir() . '/activation_requests.json'; }
+function activation_request_public_sig($id) { return substr(hash_hmac('sha256', 'public|' . $id, portal_secret()), 0, 32); }
+function activation_request_action_sig($id, $action) { return substr(hash_hmac('sha256', $action . '|' . $id, portal_secret()), 0, 12); }
+
+function activation_request_create($mac, $contact)
+{
+    $file = activation_requests_file();
+    $fp = @fopen($file, 'c+');
+    if (!$fp) return null;
+    @flock($fp, LOCK_EX);
+    $rows = activation_codes_read_locked($fp);
+    $now = time();
+    foreach ($rows as &$old) {
+        if (is_array($old) && (string)($old['mac'] ?? '') === (string)$mac &&
+            (string)($old['status'] ?? '') === 'pending' && $now - (int)($old['created_at'] ?? 0) < 86400) {
+            $old['contact'] = $contact;
+            activation_codes_write_locked($fp, $rows);
+            $row = $old;
+            unset($old);
+            @flock($fp, LOCK_UN); fclose($fp);
+            return $row;
+        }
+    }
+    unset($old);
+    $id = bin2hex(random_bytes(8));
+    $row = array('id' => $id, 'mac' => (string)$mac, 'contact' => (string)$contact,
+        'created_at' => $now, 'status' => 'pending', 'decided_at' => 0);
+    $rows[] = $row;
+    if (count($rows) > 500) $rows = array_slice($rows, -500);
+    $ok = activation_codes_write_locked($fp, $rows);
+    @flock($fp, LOCK_UN); fclose($fp);
+    return $ok ? $row : null;
+}
+
+function activation_request_get($id)
+{
+    foreach (json_read(activation_requests_file(), array()) as $row) {
+        if (is_array($row) && (string)($row['id'] ?? '') === (string)$id) return $row;
+    }
+    return null;
+}
+
+function activation_request_notify($row)
+{
+    $c = telegram_config();
+    $chat = trim((string)($c['chat_id'] ?? ''));
+    if ($chat === '') return false;
+    $id = (string)$row['id'];
+    $text = "Новый запрос активации\n\nMAC/ID: " . (string)$row['mac'] .
+        "\nКонтакт: " . ((string)$row['contact'] !== '' ? (string)$row['contact'] : 'не указан') .
+        "\nВремя: " . date('d.m.Y H:i:s', (int)$row['created_at']) . "\n\nСтатус: ⏳ ОЖИДАЕТ";
+    $keys = array('inline_keyboard' => array(array(
+        array('text' => '✅ Активировать', 'callback_data' => 'ar:approve:' . $id . ':' . activation_request_action_sig($id, 'approve')),
+        array('text' => '❌ Отклонить', 'callback_data' => 'ar:reject:' . $id . ':' . activation_request_action_sig($id, 'reject')),
+    )));
+    return telegram_call('sendMessage', array('chat_id' => $chat, 'text' => $text,
+        'reply_markup' => json_encode($keys, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES))) !== false;
+}
+
+function activation_request_decide($id, $action)
+{
+    $file = activation_requests_file();
+    $fp = @fopen($file, 'c+');
+    if (!$fp) return 'error';
+    @flock($fp, LOCK_EX);
+    $rows = activation_codes_read_locked($fp);
+    $result = 'done';
+    foreach ($rows as &$row) {
+        if (!is_array($row) || (string)($row['id'] ?? '') !== (string)$id) continue;
+        if ((string)($row['status'] ?? '') !== 'pending') { $result = (string)$row['status']; break; }
+        if ($action === 'approve') {
+            $dev = device_find((string)$row['mac']);
+            if (!$dev) { $result = 'error'; break; }
+            $dev['activated'] = true;
+            $dev['activated_at'] = time();
+            $dev['activation_requested'] = 0;
+            $dev['activation_method'] = 'telegram';
+            if (!device_put($dev)) { $result = 'error'; break; }
+            $row['status'] = 'approved';
+            $result = 'approved';
+        } else {
+            $row['status'] = 'rejected';
+            $result = 'rejected';
+        }
+        $row['decided_at'] = time();
+        activation_codes_write_locked($fp, $rows);
+        break;
+    }
+    unset($row);
+    @flock($fp, LOCK_UN); fclose($fp);
+    return $result;
+}
+
+function telegram_setup_webhook($baseUrl)
+{
+    $c = telegram_config();
+    $secret = trim((string)($c['webhook_secret'] ?? ''));
+    if ($secret === '') return false;
+    return telegram_call('setWebhook', array('url' => rtrim($baseUrl, '/') . '/activation.php',
+        'secret_token' => $secret, 'allowed_updates' => json_encode(array('callback_query')))) !== false;
+}
+
 /* ---------------- MAC ---------------- */
 
 function norm_mac($value)

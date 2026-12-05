@@ -53,14 +53,15 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     } elseif (is_admin()) {
         if (!csrf_ok()) {
             $err = 'Сессия устарела. Обновите страницу.';
-        } elseif ($action === 'generate_activation_code') {
-            $code = activation_code_generate();
-            if ($code === '') {
-                flash_set('Не удалось создать код. Проверьте права на каталог data.');
-            } else {
-                flash_set('Код активации: ' . $code . ' — действует 30 минут и только для одного устройства. Скопируйте его сейчас: повторно код не показывается.');
-            }
-            redirect('admin.php#activation-codes');
+        } elseif ($action === 'setup_telegram_webhook') {
+            $schemeNow = (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off') ? 'https' : 'http';
+            $hostNow = (string)($_SERVER['HTTP_HOST'] ?? '');
+            $dirNow = str_replace('\\', '/', dirname((string)($_SERVER['SCRIPT_NAME'] ?? '/')));
+            if ($dirNow === '/' || $dirNow === '.') $dirNow = '';
+            $ok = $hostNow !== '' && telegram_setup_webhook($schemeNow . '://' . $hostNow . $dirNow);
+            flash_set($ok ? 'Telegram webhook установлен. Бот готов принимать решения по активации.' :
+                'Не удалось установить webhook. Проверьте data/telegram.php, HTTPS и доступ сервера к api.telegram.org.');
+            redirect('admin.php#telegram');
         } elseif ($action === 'save_device') {
             $mac = norm_mac($_POST['mac'] ?? '');
             $kind = (($_POST['kind'] ?? 'xtream') === 'm3u') ? 'm3u' : 'xtream';
@@ -556,7 +557,7 @@ $settingsAll = settings_load();
 $epgUrl = trim((string)($settingsAll['epg_url'] ?? ''));
 $posterBase = trim((string)($settingsAll['poster_base'] ?? ''));
 $providers = providers_load();
-$activationCodes = activation_codes_list();
+$telegramCfg = telegram_config();
 ?><!DOCTYPE html>
 <html lang="ru">
 <head>
@@ -821,38 +822,21 @@ details > summary::-webkit-details-marker { display: none; }
             <?php endif; ?>
         </section>
 
-    <section class="card settings" id="activation-codes">
-        <h2>Одноразовые коды активации</h2>
+    <section class="card settings" id="telegram">
+        <h2>Активация через Telegram</h2>
         <div class="body">
-            <p class="hintline">Код состоит из 6 цифр, действует 30 минут и навсегда активирует только одно устройство. После применения повторное использование невозможно.</p>
+            <p class="hintline">Клиент отправляет MAC/ID и контакт. Бот присылает вам запрос с кнопками «Активировать» и «Отклонить», а результат автоматически появляется у клиента.</p>
+            <p class="hintline" style="margin-top:10px;">Конфигурация: <code>data/telegram.php</code>. Токен в админке и GitHub не хранится.</p>
+            <div style="margin-top:14px;">
+                <span class="<?= !empty($telegramCfg['bot_token']) ? 'act-g' : 'act-r' ?>">Bot token: <?= !empty($telegramCfg['bot_token']) ? 'задан' : 'не задан' ?></span><br>
+                <span class="<?= !empty($telegramCfg['chat_id']) ? 'act-g' : 'act-r' ?>">Chat ID: <?= !empty($telegramCfg['chat_id']) ? 'задан' : 'не задан' ?></span><br>
+                <span class="<?= !empty($telegramCfg['webhook_secret']) ? 'act-g' : 'act-r' ?>">Webhook secret: <?= !empty($telegramCfg['webhook_secret']) ? 'задан' : 'не задан' ?></span>
+            </div>
             <form method="post" action="admin.php">
                 <input type="hidden" name="csrf" value="<?= e($csrf) ?>">
-                <input type="hidden" name="action" value="generate_activation_code">
-                <button class="btn-main" type="submit">Создать код на 30 минут</button>
+                <input type="hidden" name="action" value="setup_telegram_webhook">
+                <button class="btn-main" type="submit">Установить / обновить Telegram webhook</button>
             </form>
-            <?php if ($activationCodes): ?>
-                <div style="margin-top:22px;overflow-x:auto;">
-                    <table>
-                        <thead><tr><th>Создан</th><th>Действует до</th><th>Статус</th><th>Устройство</th></tr></thead>
-                        <tbody>
-                        <?php foreach ($activationCodes as $row):
-                            $created = (int)($row['created_at'] ?? 0);
-                            $expires = (int)($row['expires_at'] ?? 0);
-                            $used = (int)($row['used_at'] ?? 0);
-                            $device = (string)($row['device'] ?? '');
-                            $expired = !$used && $expires < time();
-                        ?>
-                            <tr>
-                                <td><?= $created ? e(date('d.m.Y H:i:s', $created)) : '—' ?></td>
-                                <td><?= $expires ? e(date('d.m.Y H:i:s', $expires)) : '—' ?></td>
-                                <td><?php if ($used): ?><span class="act-g">Использован <?= e(date('d.m.Y H:i:s', $used)) ?></span><?php elseif ($expired): ?><span class="act-r">Истёк</span><?php else: ?><span class="act-g">Активен</span><?php endif; ?></td>
-                                <td><?= $device !== '' ? e($device) : '—' ?></td>
-                            </tr>
-                        <?php endforeach; ?>
-                        </tbody>
-                    </table>
-                </div>
-            <?php endif; ?>
         </div>
     </section>
 
