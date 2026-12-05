@@ -65,9 +65,10 @@ $TXT = array(
         'clear_ok' => 'All playlists have been deleted. The license is preserved. The TV clears within 20 seconds.',
         'clear_notfound' => 'MAC not found. Check the address.',
         'act_title' => 'Activation',
-        'act_hint' => 'Enter the MAC/ID and your email or phone. The administrator will receive the request in Telegram.',
-        'act_contact' => 'Email or phone',
-        'act_contact_ph' => 'Contact for reply',
+        'act_hint' => 'Enter the MAC/ID and your email. The administrator will receive the request in Telegram.',
+        'act_contact' => 'Email',
+        'act_contact_ph' => 'name@example.com',
+        'act_email_invalid' => 'Enter a valid email address.',
         'act_btn' => 'Request activation',
         'act_ok' => 'Request sent. Keep this page open — the result will appear automatically.',
         'act_wait' => 'Waiting for the administrator’s decision…',
@@ -127,9 +128,10 @@ $TXT = array(
         'clear_ok' => 'Alle Playlists wurden gelöscht. Die Lizenz bleibt erhalten. Der Fernseher wird innerhalb von 20 Sekunden geleert.',
         'clear_notfound' => 'MAC nicht gefunden. Prüfen Sie die Adresse.',
         'act_title' => 'Aktivierung',
-        'act_hint' => 'Geben Sie MAC/ID und E-Mail oder Telefon ein. Der Administrator erhält die Anfrage in Telegram.',
-        'act_contact' => 'E-Mail oder Telefon',
-        'act_contact_ph' => 'Kontakt für Rückmeldung',
+        'act_hint' => 'Geben Sie MAC/ID und E-Mail ein. Der Administrator erhält die Anfrage in Telegram.',
+        'act_contact' => 'E-Mail',
+        'act_contact_ph' => 'name@beispiel.de',
+        'act_email_invalid' => 'Geben Sie eine gültige E-Mail-Adresse ein.',
         'act_btn' => 'Aktivierung anfragen',
         'act_ok' => 'Anfrage gesendet. Lassen Sie diese Seite geöffnet — das Ergebnis erscheint automatisch.',
         'act_wait' => 'Warten auf die Entscheidung des Administrators…',
@@ -189,9 +191,10 @@ $TXT = array(
         'clear_ok' => 'Все плейлисты удалены. Лицензия сохранена. Телевизор очистится в течение 20 секунд.',
         'clear_notfound' => 'MAC не найден. Проверьте адрес.',
         'act_title' => 'Активация',
-        'act_hint' => 'Введите MAC/ID и email или телефон. Администратор получит запрос в Telegram.',
-        'act_contact' => 'Email или телефон',
-        'act_contact_ph' => 'Контакт для ответа',
+        'act_hint' => 'Введите MAC/ID и email. Администратор получит запрос в Telegram.',
+        'act_contact' => 'Email',
+        'act_contact_ph' => 'name@example.com',
+        'act_email_invalid' => 'Введите правильный адрес электронной почты.',
         'act_btn' => 'Запросить активацию',
         'act_ok' => 'Запрос отправлен. Не закрывайте страницу — результат появится автоматически.',
         'act_wait' => 'Ожидаем решение администратора…',
@@ -324,6 +327,8 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
             $dev = $mac !== '' ? device_find($mac) : null;
             if ($mac === '') {
                 $errAct = $T['err_mac'];
+            } elseif (!filter_var($actContact, FILTER_VALIDATE_EMAIL)) {
+                $errAct = $T['act_email_invalid'];
             } else {
                 /* Активация не зависит от наличия плейлистов: при первом
                    запросе создаём пустую карточку устройства. */
@@ -341,7 +346,7 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
                     } else {
                         $dev['activation_requested'] = time();
                         device_put($dev);
-                        $activationRequest = activation_request_create((string)$dev['mac'], $actContact);
+                        $activationRequest = activation_request_create((string)$dev['mac'], $actContact, $lang);
                         if (!$activationRequest) $errAct = $T['err_save'];
                         elseif (!activation_request_notify($activationRequest)) {
                             $errAct = $T['err_save'];
@@ -574,12 +579,12 @@ h1 { font-size: 22px; margin-bottom: 6px; }
 h2 { font-size: 16px; margin-bottom: 4px; }
 .lead { color: #cbc7bf; font-size: 13.5px; line-height: 19px; margin-bottom: 12px; }
 label { display: block; font-size: 11.5px; letter-spacing: 1px; text-transform: uppercase; color: #aaa69d; margin: 13px 0 5px; }
-input[type=text], input[type=url], select {
+input[type=text], input[type=email], input[type=url], select {
     width: 100%; height: 42px; background: #211f1c; border: 2px solid #45423e;
     border-radius: 8px; color: #f0eee9; font-size: 15px; padding: 0 11px; outline: none;
 }
 select { cursor: pointer; -webkit-appearance: none; appearance: none; }
-input[type=text]:focus, input[type=url]:focus, select:focus { border-color: #d8d5cd; }
+input[type=text]:focus, input[type=email]:focus, input[type=url]:focus, select:focus { border-color: #d8d5cd; }
 input::placeholder { color: #79766f; }
 .hint { font-size: 12px; color: #9c9890; line-height: 17px; margin-top: 5px; }
 .plrow { display: flex; gap: 8px; margin-top: 6px; }
@@ -816,7 +821,7 @@ button[type=submit]:hover { background: linear-gradient(180deg, #ffffff 0%, #e3d
                placeholder="<?= e($T['placeholder_mac']) ?>">
 
         <label for="act_contact"><?= e($T['act_contact']) ?></label>
-        <input id="act_contact" name="act_contact" type="text" value="<?= e($actContact) ?>" maxlength="200"
+        <input id="act_contact" name="act_contact" type="email" value="<?= e($actContact) ?>" maxlength="200" required
                autocomplete="email" placeholder="<?= e($T['act_contact_ph']) ?>">
 
         <label class="captcha" for="act_human">
