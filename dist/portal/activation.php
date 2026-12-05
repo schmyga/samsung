@@ -41,6 +41,14 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
         telegram_edit_message($chatId, $messageId, $text);
     }
     http_response_code(204);
+    @ignore_user_abort(true);
+    while (@ob_get_level() > 0) @ob_end_flush();
+    @flush();
+    if (function_exists('fastcgi_finish_request')) @fastcgi_finish_request();
+    elseif (function_exists('litespeed_finish_request')) @litespeed_finish_request();
+    /* Письмо отправляем после ответа Telegram, чтобы кнопка не крутилась,
+       пока SMTP устанавливает соединение. */
+    if ($result === 'approved' || $result === 'rejected') activation_request_send_result_email($id);
     exit;
 }
 
