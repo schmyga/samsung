@@ -316,7 +316,9 @@ function epg_discover($p)
         if ($u !== '' && preg_match('~^https?://~i', $u)) return $u;
     } else {
         $u = trim((string)($s['epg_url'] ?? ''));
-        if ($u !== '' && preg_match('~^https?://~i', $u)) return $u;
+        /* Заданный владельцем общий гайд для всех источников, кроме Sharavoz. */
+        if ($u === '') $u = 'http://epg.one/pp.xml.gz';
+        if (preg_match('~^https?://~i', $u)) return $u;
     }
 
     if ($first !== '' && preg_match('~^https?://~i', $first)) {
