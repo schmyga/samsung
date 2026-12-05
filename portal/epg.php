@@ -276,18 +276,12 @@ function epg_url_from_text($text)
     return '';
 }
 
-/* Где взять гайд: один адрес из настроек портала (его задаёт админ),
-   затем поле устройства для старых профилей, шапка плейлиста,
-   соседний vod.m3u8, у Xtream — /xmltv.php с логином и паролем. */
+/* Sharavoz всегда использует свой EPG из настройки провайдера. Все остальные
+   профили используют общий EPG портала. Так базы разных поставщиков не
+   смешиваются даже после смены плейлиста на уже зарегистрированном ТВ. */
 function epg_discover($p)
 {
     $s = settings_load();
-    $u = trim((string)($s['epg_url'] ?? ''));
-    if ($u !== '' && preg_match('~^https?://~i', $u)) return $u;
-
-    $u = trim((string)($p['epgUrl'] ?? ''));
-    if ($u !== '' && preg_match('~^https?://~i', $u)) return $u;
-
     $lists = array();
     if (!empty($p['playlists']) && is_array($p['playlists'])) {
         foreach ($p['playlists'] as $pl) {
@@ -299,6 +293,32 @@ function epg_discover($p)
         $lists[] = trim((string)$p['liveUrl']);
     }
     $first = $lists ? $lists[0] : '';
+    $providerId = strtolower(trim((string)($p['provider'] ?? '')));
+    $legacySharavoz = $first !== '' &&
+        preg_match('~^https?://(?:[^/]+\.)?link-pile\.ch/iptv/p/([^/]+)/~i', $first, $sm);
+    $isSharavoz = $providerId === 'sharavoz' || $legacySharavoz;
+
+    if ($isSharavoz) {
+        /* Новые профили хранят id/key, а у старых ключ извлекаем из URL.
+           Поэтому изменение Sharavoz EPG в админке действует и на уже
+           зарегистрированные телевизоры. */
+        if (function_exists('providers_load') && function_exists('provider_apply')) {
+            $providers = providers_load();
+            if (!empty($providers['sharavoz']['epg'])) {
+                $providerKey = (string)($p['providerKey'] ?? '');
+                if ($providerKey === '' && $legacySharavoz) $providerKey = rawurldecode((string)$sm[1]);
+                $u = provider_apply($providers['sharavoz']['epg'],
+                    $providerKey, (string)($p['providerMac'] ?? ''));
+                if ($u !== '' && preg_match('~^https?://~i', $u)) return $u;
+            }
+        }
+        $u = trim((string)($p['epgUrl'] ?? ''));
+        if ($u !== '' && preg_match('~^https?://~i', $u)) return $u;
+    } else {
+        $u = trim((string)($s['epg_url'] ?? ''));
+        if ($u !== '' && preg_match('~^https?://~i', $u)) return $u;
+    }
+
     if ($first !== '' && preg_match('~^https?://~i', $first)) {
         $u = epg_url_from_text(epg_http_prefix($first));
         if ($u !== '') return $u;

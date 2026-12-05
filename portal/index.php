@@ -377,14 +377,11 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
                 /* провайдер не занимает место среди пяти своих списков */
                 $playlists = array_slice($playlists, 0, $prov ? 6 : 5);
 
-                /* EPG провайдера: глобальная настройка портала всё равно
-                   важнее и подставится в epg.php. Если у провайдера своего
-                   EPG нет — сохраняем прежний epgUrl устройства, иначе
-                   после любого сохранения «Нет программы». */
+                /* EPG Sharavoz хранится отдельно от общего EPG портала.
+                   Для собственных плейлистов epgUrl намеренно очищаем: им
+                   epg.php выдаст общий гайд, а не оставшийся от провайдера. */
                 $provEpg = $prov ? provider_apply($prov['epg'], $providerKey, $mac) : '';
-                $epgUrl = $provEpg !== ''
-                    ? $provEpg
-                    : (string)($oldProfile['epgUrl'] ?? '');
+                $epgUrl = $provEpg !== '' ? $provEpg : '';
 
                 /* Видеотека в новой заявке заменяет старую целиком:
                    провайдер подставляет свой шаблон, без провайдера —
@@ -431,6 +428,9 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
                         'vodKey' => $vodK,
                         'vodAuth' => 'basic',
                         'epgUrl' => $epgUrl,
+                        'provider' => $prov ? $providerIn : '',
+                        'providerKey' => $prov ? $providerKey : '',
+                        'providerMac' => $prov ? $mac : '',
                         'catchupTemplate' => '',
                     );
                     $device = array(

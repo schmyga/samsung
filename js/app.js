@@ -362,6 +362,17 @@ var App = (function () {
         if (changed) {
             vodSeenReset();
             archMapReset();
+            /* Настройки изменились на клиентском портале во время просмотра.
+               Простая подмена provider оставляла AVPlay со старым потоком и
+               телевизор зависал. Сначала сохраняем новый профиль, затем делаем
+               полный контролируемый перезапуск приложения. */
+            if (state.profile && state.provider) {
+                adoptPortalMac(prof.deviceMac);
+                adoptProfile(prof);
+                state.applying = false;
+                restart();
+                return;
+            }
         }
         /* Данные уже загружены по этому профилю — опрос портала не должен
            перезагружать плейлист каждые 20 секунд. */
