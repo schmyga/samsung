@@ -2472,12 +2472,25 @@ var App = (function () {
         return !!(state.now && state.now.catchup && state.catchupCtx && state.catchupCtx.channel && state.catchupCtx.prog);
     }
 
+    /* HLS-архив на Samsung нередко начинает native position не с нуля, а с
+       временной метки первого сегмента (например, 22 секунды). Для интерфейса
+       это не просмотренное время: запоминаем стартовое значение каждого
+       заново открытого архивного потока и вычитаем его. */
+    function catchupStreamPosition(ctx) {
+        var raw = window.Player.position ? (window.Player.position() || 0) : 0;
+        if (!state.provider || state.provider.kind !== 'm3u') return raw;
+        if (ctx.playerBasePosition === undefined || ctx.playerBasePosition === null) {
+            ctx.playerBasePosition = raw;
+        }
+        return Math.max(0, raw - ctx.playerBasePosition);
+    }
+
     function catchupProgress() {
         var ctx = state.catchupCtx;
         if (!isCatchupPlaying()) return null;
         var prog = ctx.prog;
         var startAbs = ctx.startAbs || prog.start;
-        var relPos = window.Player.position ? (window.Player.position() || 0) : 0;
+        var relPos = catchupStreamPosition(ctx);
         var nativeDur = window.Player.duration ? (window.Player.duration() || 0) : 0;
         var progDur = Math.max(0, (prog.stop || 0) - (prog.start || 0));
         var offsetInProg = Math.max(0, startAbs - prog.start);
@@ -2510,7 +2523,7 @@ var App = (function () {
            переоткрываем поток с нужной секунды (поддерживает переходы и в соседнюю передачу). */
         var baseAbs = ctx.pendingAbs !== undefined && ctx.pendingAbs !== null
             ? ctx.pendingAbs
-            : ((ctx.startAbs || ctx.prog.start) + (window.Player.position() || 0));
+            : ((ctx.startAbs || ctx.prog.start) + catchupStreamPosition(ctx));
         var nowTs = Date.now();
         var nextAbs = Math.max(ctx.prog.start, Math.min(nowTs - 5000, baseAbs + deltaMs));
         /* Если мотаем назад раньше начала текущей передачи, а в расписании есть предыдущая — переходим в неё */
@@ -2561,6 +2574,7 @@ var App = (function () {
         var changed = !ctx.prog || ctx.prog.start !== prog.start;
         ctx.prog = prog;
         ctx.startAbs = start;
+        ctx.playerBasePosition = null;
         if (start > prog.start + 2000) ctx.serverSeeked = true;
         var target = { start: start, stop: stop, title: prog.title, desc: prog.desc };
         var links = catchupLinks(channel, target, ctx);
@@ -2586,7 +2600,7 @@ var App = (function () {
         var vars = state.provider.catchupVariants(channel, target) || [];
         state.catchupCtx = {
             channel: channel, prog: prog, list: liveItems, now: now, startAbs: start,
-            schedule: schedule || null, varIdx: -1
+            schedule: schedule || null, varIdx: -1, playerBasePosition: null
         };
         if (!silent) {
             UI.openPlayer(channel.name,
@@ -2620,7 +2634,11 @@ var App = (function () {
         if (!ctx || !ctx.now || state.now !== ctx.now) { stopPlayer(); return; }
         var ch = ctx.channel;
         var prog = ctx.prog;
-        var played = window.Player.lastPosition ? window.Player.lastPosition() : 0;
+        /* lastPosition у HLS содержит ту же сегментную базу (те самые лишние
+           10–30 секунд), поэтому край считаем по нормализованной позиции. */
+        var playedRaw = window.Player.lastPosition ? window.Player.lastPosition() : 0;
+        var played = (state.provider && state.provider.kind === 'm3u')
+            ? Math.max(0, playedRaw - (ctx.playerBasePosition || 0)) : playedRaw;
         var edge = (ctx.startAbs || prog.start) + played;
         var nowTs = Date.now();
 
