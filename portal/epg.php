@@ -27,7 +27,7 @@ define('EPG_KEEP_PAST', 14 * 86400);
 define('EPG_KEEP_FUTURE', 3 * 86400);
 define('EPG_DAY_DEFAULT', 2);
 define('EPG_DAY_DEEP', 14);
-define('EPG_FUTURE_DEFAULT', 2);
+define('EPG_FUTURE_DEFAULT', 3);
 define('EPG_CACHE_TTL', 6 * 3600);
 
 /* сколько дней назад отдавать: много каналов — только текущую передачу
@@ -52,9 +52,21 @@ function epg_future_days($raw)
     return $n;
 }
 
-/* Имена каналов в плейлисте и в XMLTV часто отличаются только «HD/SD»,
-   а tvg-id у простых версий может отсутствовать. Сравниваем имена без
-   регистра, знаков и качественных приставок: «Рен ТВ» = «Рен ТВ HD». */
+/* Имена каналов в плейлисте и в XMLTV часто отличаются префиксом страны
+   («RU: », «DE | »), скобками («[HEVC]», «(+2)») или «HD/SD», а tvg-id у
+   простых версий может отсутствовать. Сравниваем и полное, и очищенное имя. */
+function epg_clean_title($s)
+{
+    $s = trim((string)$s);
+    if ($s === '') return '';
+    $s = preg_replace('/^\s*(?:\[[\p{L}\p{N}]{1,5}\]|\([\p{L}\p{N}]{1,5}\)|[\p{L}]{2,4}\s*[:|•»\-–—])\s*/iu', '', $s);
+    $s = preg_replace('/\[[^\]]*\]/u', ' ', (string)$s);
+    $s = preg_replace('/\((?:[^)]*(?:hd|sd|4k|uhd|fhd|hevc|h\.?265|50fps|orig|ориг|\+\d+|\-\d+|мск|msk)[^)]*)\)/iu', ' ', (string)$s);
+    $s = preg_replace('/\s+[+\-]\d{1,2}(?:\s|$)/u', ' ', (string)$s);
+    $s = preg_replace('/\b(?:hevc|h\.?265|h\.?264|50fps|60fps|1080p|720p|orig|ориг)\b/iu', ' ', (string)$s);
+    return trim((string)$s);
+}
+
 function epg_norm_name($s)
 {
     $s = trim((string)$s);
@@ -63,7 +75,7 @@ function epg_norm_name($s)
     else $s = strtolower($s);
     $s = preg_replace('/[^\p{L}\p{N}]+/u', '', $s);
     if ($s === null) return '';
-    $s = preg_replace('/(?:fhd|uhd|hd|sd|4k)$/u', '', $s);
+    $s = preg_replace('/(?:fhd|uhd|hd|sd|4k|hevc|50fps|orig)$/u', '', $s);
     return (string)$s;
 }
 
@@ -93,15 +105,25 @@ function epg_translit($s)
 /* Ключи имени для сравнения: точная нормализация, латинская запись и
    грубый «скелет» без гласных. Последний склеивает «Zvezda Plus» и
    «Звезда Плюс» даже при разной транслитерации. */
-function epg_name_keys($name)
+function epg_add_name_variants($raw, &$out)
 {
-    $n = epg_norm_name($name);
-    if ($n === '') return array();
-    $out = array('n' . $n);
+    $n = epg_norm_name($raw);
+    if ($n === '') return;
+    $out[] = 'n' . $n;
     $t = epg_translit($n);
     if ($t !== '') $out[] = 't' . $t;
     $v = preg_replace('/[aeiouyjw]+/', '', $t);
     if ($v !== null && strlen($v) >= 4) $out[] = 'v' . $v;
+}
+
+function epg_name_keys($name)
+{
+    $out = array();
+    epg_add_name_variants($name, $out);
+    $cleaned = epg_clean_title($name);
+    if ($cleaned !== '' && $cleaned !== $name) {
+        epg_add_name_variants($cleaned, $out);
+    }
     return array_values(array_unique($out));
 }
 
@@ -254,18 +276,12 @@ function epg_url_from_text($text)
     return '';
 }
 
-/* Где взять гайд: один адрес из настроек портала (его задаёт админ),
-   затем поле устройства для старых профилей, шапка плейлиста,
-   соседний vod.m3u8, у Xtream — /xmltv.php с логином и паролем. */
+/* Sharavoz всегда использует свой EPG из настройки провайдера. Все остальные
+   профили используют общий EPG портала. Так базы разных поставщиков не
+   смешиваются даже после смены плейлиста на уже зарегистрированном ТВ. */
 function epg_discover($p)
 {
     $s = settings_load();
-    $u = trim((string)($s['epg_url'] ?? ''));
-    if ($u !== '' && preg_match('~^https?://~i', $u)) return $u;
-
-    $u = trim((string)($p['epgUrl'] ?? ''));
-    if ($u !== '' && preg_match('~^https?://~i', $u)) return $u;
-
     $lists = array();
     if (!empty($p['playlists']) && is_array($p['playlists'])) {
         foreach ($p['playlists'] as $pl) {
@@ -277,6 +293,34 @@ function epg_discover($p)
         $lists[] = trim((string)$p['liveUrl']);
     }
     $first = $lists ? $lists[0] : '';
+    $providerId = strtolower(trim((string)($p['provider'] ?? '')));
+    $legacySharavoz = $first !== '' &&
+        preg_match('~^https?://(?:[^/]+\.)?link-pile\.ch/iptv/p/([^/]+)/~i', $first, $sm);
+    $isSharavoz = $providerId === 'sharavoz' || $legacySharavoz;
+
+    if ($isSharavoz) {
+        /* Новые профили хранят id/key, а у старых ключ извлекаем из URL.
+           Поэтому изменение Sharavoz EPG в админке действует и на уже
+           зарегистрированные телевизоры. */
+        if (function_exists('providers_load') && function_exists('provider_apply')) {
+            $providers = providers_load();
+            if (!empty($providers['sharavoz']['epg'])) {
+                $providerKey = (string)($p['providerKey'] ?? '');
+                if ($providerKey === '' && $legacySharavoz) $providerKey = rawurldecode((string)$sm[1]);
+                $u = provider_apply($providers['sharavoz']['epg'],
+                    $providerKey, (string)($p['providerMac'] ?? ''));
+                if ($u !== '' && preg_match('~^https?://~i', $u)) return $u;
+            }
+        }
+        $u = trim((string)($p['epgUrl'] ?? ''));
+        if ($u !== '' && preg_match('~^https?://~i', $u)) return $u;
+    } else {
+        $u = trim((string)($s['epg_url'] ?? ''));
+        /* Заданный владельцем общий гайд для всех источников, кроме Sharavoz. */
+        if ($u === '') $u = 'http://epg.one/pp.xml.gz';
+        if (preg_match('~^https?://~i', $u)) return $u;
+    }
+
     if ($first !== '' && preg_match('~^https?://~i', $first)) {
         $u = epg_url_from_text(epg_http_prefix($first));
         if ($u !== '') return $u;
@@ -341,14 +385,15 @@ function epg_clean($s, $max)
     return substr($s, 0, $max);
 }
 
-/* Разбор programme в поля для базы (без сборки XML). */
+/* Разбор programme в поля для базы (без сборки XML). Если $ids === null,
+   принимаем все каналы гида за один проход. */
 function epg_programme_data($block, $ids, $from, $to)
 {
     $gt = strpos($block, '>');
     $tag = $gt === false ? $block : substr($block, 0, $gt);
     if (!preg_match('/\bchannel="([^"]*)"/', $tag, $mc)) return null;
     $ch = epg_unesc($mc[1]);
-    if ($ch === '' || !isset($ids[$ch])) return null;
+    if ($ch === '' || ($ids !== null && !isset($ids[$ch]))) return null;
     if (!preg_match('/\bstart="([^"]*)"/', $tag, $ms)) return null;
     $start = epg_time($ms[1]);
     if ($start < $from || $start > $to) return null;
@@ -667,7 +712,9 @@ function epg_db_prune($db)
 
 /* Скачиваем гид и дописываем передачи в базу. Старое не стираем: так за
    несколько дней накапливается 14-дневная история, даже если провайдер
-   отдаёт только 1–2 дня назад. */
+   отдаёт только 1–2 дня назад. Сохраняем все каналы гида в SQLite за один
+   проход: тогда запрос программы/архива любого отдельного канала отдаётся
+   мгновенно из базы без повторного скачивания 80 МБ XMLTV. */
 function epg_db_ingest($db, $guide, &$ids, $names = array())
 {
     $src = epg_download($guide);
@@ -685,6 +732,7 @@ function epg_db_ingest($db, $guide, &$ids, $names = array())
     $from = $now - EPG_KEEP_PAST;
     $to = $now + EPG_KEEP_FUTURE;
     $kept = 0;
+    $allIds = null; /* сохраняем все каналы гида, чтобы не качать гайд заново на каждый канал */
 
     try {
         $db->beginTransaction();
@@ -743,11 +791,11 @@ function epg_db_ingest($db, $guide, &$ids, $names = array())
                                 if (isset($names[$k])) { $ids[$cid] = true; break; }
                             }
                         }
-                        $xml = isset($ids[$cid]) ? epg_channel_block($block, $ids) : '';
+                        $xml = epg_channel_block($block, array($cid => true));
                         if ($xml !== '') $stmtC->execute(array($guide, $cid, $xml));
                     }
                 } else {
-                    $pdata = epg_programme_data($block, $ids, $from, $to);
+                    $pdata = epg_programme_data($block, $allIds, $from, $to);
                     if ($pdata) {
                         $stmtP->execute(array($guide, $pdata['ch'], $pdata['st'],
                             $pdata['sp'], $pdata['title'], $pdata['descr']));
@@ -891,11 +939,11 @@ if ($db) {
     $fresh = $srcAt > 0 && (time() - $srcAt < EPG_CACHE_TTL);
     $keysReady = epg_db_keys_ready($db, $guide);
 
-    if ($fresh && $keysReady && epg_db_has($db, $guide, $ids)) {
+    if ($srcAt > 0 && $fresh && $keysReady) {
         epg_db_serve(epg_db_output($db, $guide, $ids, $pastDays, $futureDays));
     }
 
-    if (epg_db_has($db, $guide, $ids)) {
+    if ($srcAt > 0 && epg_db_has($db, $guide, $ids)) {
         /* архив уже есть — отдаём сразу. Гид перечитываем в фоне только
            когда истёк TTL или новая таблица ключей ещё не заполнена. */
         $gz = epg_db_output($db, $guide, $ids, $pastDays, $futureDays);
@@ -915,10 +963,12 @@ if ($db) {
         epg_db_serve($gz);
     }
 
-    /* данных ещё нет — качаем синхронно под общим замком */
+    /* данных ещё нет (холодный старт или истёк TTL без совпадений) — качаем один раз под общим замком */
     $lock = @fopen($lockFile, 'c');
     if ($lock) @flock($lock, LOCK_EX);
-    if (epg_db_has($db, $guide, $ids)) {
+    $srcAtAfter = epg_db_src_at($db, $guide);
+    if ($srcAtAfter > 0 && (time() - $srcAtAfter < EPG_CACHE_TTL) && epg_db_keys_ready($db, $guide)) {
+        epg_db_expand_ids($db, $guide, $ids, $names);
         $gz = epg_db_output($db, $guide, $ids, $pastDays, $futureDays);
         if ($lock) { @flock($lock, LOCK_UN); @fclose($lock); }
         epg_db_serve($gz);
@@ -926,6 +976,7 @@ if ($db) {
     $ok = epg_db_ingest($db, $guide, $ids, $names);
     if ($lock) { @flock($lock, LOCK_UN); @fclose($lock); }
     if ($ok) {
+        epg_db_expand_ids($db, $guide, $ids, $names);
         epg_db_serve(epg_db_output($db, $guide, $ids, $pastDays, $futureDays));
     }
     /* база недоступна/гид не скачался — ниже старый путь через файловый кэш */
