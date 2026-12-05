@@ -65,12 +65,9 @@ $TXT = array(
         'clear_ok' => 'All playlists have been deleted. The license is preserved. The TV clears within 20 seconds.',
         'clear_notfound' => 'MAC not found. Check the address.',
         'act_title' => 'Activation',
-        'act_hint' => 'Enter the MAC/ID and your email. The administrator will receive the request in Telegram.',
-        'act_contact' => 'Email',
-        'act_contact_ph' => 'name@example.com',
-        'act_email_invalid' => 'Enter a valid email address.',
+        'act_hint' => 'Enter the MAC/ID. The administrator will receive the activation request.',
         'act_btn' => 'Request activation',
-        'act_ok' => 'Request sent. Keep this page open — the result will appear automatically.',
+        'act_ok' => 'Your request has been accepted and will be processed shortly. Questions: xseryjx2020@outlook.de',
         'act_wait' => 'Waiting for the administrator’s decision…',
         'act_approved' => 'Done! This TV is activated permanently.',
         'act_rejected' => 'The activation request was rejected.',
@@ -128,12 +125,9 @@ $TXT = array(
         'clear_ok' => 'Alle Playlists wurden gelöscht. Die Lizenz bleibt erhalten. Der Fernseher wird innerhalb von 20 Sekunden geleert.',
         'clear_notfound' => 'MAC nicht gefunden. Prüfen Sie die Adresse.',
         'act_title' => 'Aktivierung',
-        'act_hint' => 'Geben Sie MAC/ID und E-Mail ein. Der Administrator erhält die Anfrage in Telegram.',
-        'act_contact' => 'E-Mail',
-        'act_contact_ph' => 'name@beispiel.de',
-        'act_email_invalid' => 'Geben Sie eine gültige E-Mail-Adresse ein.',
+        'act_hint' => 'Geben Sie die MAC/ID ein. Der Administrator erhält die Aktivierungsanfrage.',
         'act_btn' => 'Aktivierung anfragen',
-        'act_ok' => 'Anfrage gesendet. Lassen Sie diese Seite geöffnet — das Ergebnis erscheint automatisch.',
+        'act_ok' => 'Ihre Anfrage wurde angenommen und wird in Kürze bearbeitet. Fragen: xseryjx2020@outlook.de',
         'act_wait' => 'Warten auf die Entscheidung des Administrators…',
         'act_approved' => 'Fertig! Dieser Fernseher ist dauerhaft aktiviert.',
         'act_rejected' => 'Die Aktivierungsanfrage wurde abgelehnt.',
@@ -191,12 +185,9 @@ $TXT = array(
         'clear_ok' => 'Все плейлисты удалены. Лицензия сохранена. Телевизор очистится в течение 20 секунд.',
         'clear_notfound' => 'MAC не найден. Проверьте адрес.',
         'act_title' => 'Активация',
-        'act_hint' => 'Введите MAC/ID и email. Администратор получит запрос в Telegram.',
-        'act_contact' => 'Email',
-        'act_contact_ph' => 'name@example.com',
-        'act_email_invalid' => 'Введите правильный адрес электронной почты.',
+        'act_hint' => 'Введите MAC/ID. Администратор получит запрос на активацию.',
         'act_btn' => 'Запросить активацию',
-        'act_ok' => 'Запрос отправлен. Не закрывайте страницу — результат появится автоматически.',
+        'act_ok' => 'Ваша заявка принята и будет обработана в ближайшее время. Если есть вопросы: xseryjx2020@outlook.de',
         'act_wait' => 'Ожидаем решение администратора…',
         'act_approved' => 'Готово! Этот телевизор активирован навсегда.',
         'act_rejected' => 'Запрос на активацию отклонён.',
@@ -232,7 +223,6 @@ $vodIn = '';
 $listIn = array('');
 $clearMac = '';
 $actMac = '';
-$actContact = '';
 $activationRequest = null;
 
 $isUrl = function ($u) {
@@ -319,7 +309,6 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
         }
     } elseif ($action === 'activate') {
         $actMac = clean_str($_POST['act_mac'] ?? '', 60);
-        $actContact = clean_str($_POST['act_contact'] ?? '', 200);
         if ($honey) {
             $actOk = true;
         } else {
@@ -327,8 +316,6 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
             $dev = $mac !== '' ? device_find($mac) : null;
             if ($mac === '') {
                 $errAct = $T['err_mac'];
-            } elseif (!filter_var($actContact, FILTER_VALIDATE_EMAIL)) {
-                $errAct = $T['act_email_invalid'];
             } else {
                 /* Активация не зависит от наличия плейлистов: при первом
                    запросе создаём пустую карточку устройства. */
@@ -346,7 +333,7 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
                     } else {
                         $dev['activation_requested'] = time();
                         device_put($dev);
-                        $activationRequest = activation_request_create((string)$dev['mac'], $actContact, $lang);
+                        $activationRequest = activation_request_create((string)$dev['mac']);
                         if (!$activationRequest) $errAct = $T['err_save'];
                         elseif (!activation_request_notify($activationRequest)) {
                             $errAct = $T['err_save'];
@@ -803,6 +790,7 @@ button[type=submit]:hover { background: linear-gradient(180deg, #ffffff 0%, #e3d
         $requestId = (string)$activationRequest['id'];
         $requestSig = activation_request_public_sig($requestId);
     ?>
+        <p class="hint" style="margin-top:0;">Support: <a href="mailto:xseryjx2020@outlook.de">xseryjx2020@outlook.de</a></p>
         <div id="activation-result" class="msg" style="background:#20252a;border:1px solid #59636d;color:#eef1f4;"
              data-url="activation.php?id=<?= e($requestId) ?>&amp;sig=<?= e($requestSig) ?>"
              data-wait="<?= e($T['act_wait']) ?>" data-approved="<?= e($T['act_approved']) ?>"
@@ -819,10 +807,6 @@ button[type=submit]:hover { background: linear-gradient(180deg, #ffffff 0%, #e3d
         <label for="act_mac"><?= e($T['mac']) ?></label>
         <input id="act_mac" name="act_mac" type="text" value="<?= e($actMac) ?>" maxlength="60"
                placeholder="<?= e($T['placeholder_mac']) ?>">
-
-        <label for="act_contact"><?= e($T['act_contact']) ?></label>
-        <input id="act_contact" name="act_contact" type="email" value="<?= e($actContact) ?>" maxlength="200" required
-               autocomplete="email" placeholder="<?= e($T['act_contact_ph']) ?>">
 
         <label class="captcha" for="act_human">
             <input id="act_human" name="human" type="checkbox" value="1">

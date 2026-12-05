@@ -62,13 +62,6 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             flash_set($ok ? 'Telegram webhook установлен. Бот готов принимать решения по активации.' :
                 'Не удалось установить webhook. Проверьте data/telegram.php, HTTPS и доступ сервера к api.telegram.org.');
             redirect('admin.php#telegram');
-        } elseif ($action === 'test_activation_email') {
-            $nc = notification_config();
-            $to = trim((string)($nc['smtp_user'] ?? ''));
-            $ok = $to !== '' && notification_send_email($to, true, 'ru');
-            flash_set($ok ? 'Тестовое письмо отправлено на ' . $to . '.' :
-                'Не удалось отправить письмо. Проверьте data/notifications.php и пароль почтового ящика.');
-            redirect('admin.php#telegram');
         } elseif ($action === 'save_device') {
             $mac = norm_mac($_POST['mac'] ?? '');
             $kind = (($_POST['kind'] ?? 'xtream') === 'm3u') ? 'm3u' : 'xtream';
@@ -565,7 +558,6 @@ $epgUrl = trim((string)($settingsAll['epg_url'] ?? ''));
 $posterBase = trim((string)($settingsAll['poster_base'] ?? ''));
 $providers = providers_load();
 $telegramCfg = telegram_config();
-$notificationCfg = notification_config();
 ?><!DOCTYPE html>
 <html lang="ru">
 <head>
@@ -838,18 +830,12 @@ details > summary::-webkit-details-marker { display: none; }
             <div style="margin-top:14px;">
                 <span class="<?= !empty($telegramCfg['bot_token']) ? 'act-g' : 'act-r' ?>">Bot token: <?= !empty($telegramCfg['bot_token']) ? 'задан' : 'не задан' ?></span><br>
                 <span class="<?= !empty($telegramCfg['chat_id']) ? 'act-g' : 'act-r' ?>">Chat ID: <?= !empty($telegramCfg['chat_id']) ? 'задан' : 'не задан' ?></span><br>
-                <span class="<?= !empty($telegramCfg['webhook_secret']) ? 'act-g' : 'act-r' ?>">Webhook secret: <?= !empty($telegramCfg['webhook_secret']) ? 'задан' : 'не задан' ?></span><br>
-                <span class="<?= !empty($notificationCfg['smtp_password']) ? 'act-g' : 'act-r' ?>">Email SMTP: <?= !empty($notificationCfg['smtp_password']) ? 'задан' : 'не задан' ?></span>
+                <span class="<?= !empty($telegramCfg['webhook_secret']) ? 'act-g' : 'act-r' ?>">Webhook secret: <?= !empty($telegramCfg['webhook_secret']) ? 'задан' : 'не задан' ?></span>
             </div>
             <form method="post" action="admin.php">
                 <input type="hidden" name="csrf" value="<?= e($csrf) ?>">
                 <input type="hidden" name="action" value="setup_telegram_webhook">
                 <button class="btn-main" type="submit">Установить / обновить Telegram webhook</button>
-            </form>
-            <form method="post" action="admin.php">
-                <input type="hidden" name="csrf" value="<?= e($csrf) ?>">
-                <input type="hidden" name="action" value="test_activation_email">
-                <button class="btn-secondary" type="submit">Отправить тестовое письмо</button>
             </form>
         </div>
     </section>
