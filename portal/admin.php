@@ -821,7 +821,7 @@ details > summary::-webkit-details-marker { display: none; }
                 <input type="hidden" name="epg_form" value="1">
                 <label for="epg_url">Ссылка на EPG (XMLTV)</label>
                 <input id="epg_url" name="epg_url" value="<?= e($epgUrl) ?>" placeholder="https://provider.example/epg.xml.gz">
-                <div class="hintline">Один адрес для всех телевизоров. Приложение его не видит: программа приходит через <code>epg.php</code>, копится в <code>data/epg.db</code> на 14 дней назад и 3 дня вперёд. Пустое поле — удалить ссылку.</div>
+                <div class="hintline">Общий адрес для всех собственных плейлистов и остальных источников. Sharavoz использует отдельный EPG из своей настройки ниже. Приложение адрес не видит: программа приходит через <code>epg.php</code> и копится в <code>data/epg.db</code>.</div>
                 <button class="btn-main" type="submit">Сохранить EPG</button>
             </form>
 
@@ -840,7 +840,7 @@ details > summary::-webkit-details-marker { display: none; }
                 <input type="hidden" name="action" value="save_settings">
                 <input type="hidden" name="providers_form" value="1">
                 <h3 style="font-size:16px;margin-bottom:6px;">Провайдеры на странице клиента</h3>
-                <div class="hintline">Клиент выбирает провайдера и вводит свой ключ. В шаблонах <code>{key}</code> заменяется ключом, <code>{mac}</code> — MAC без двоеточий. Если у видеотеки отдельный ключ, пишите в её шаблоне <code>{vodkey}</code> (например, <code>portal::[key:{vodkey}]http://host/api/v1/</code>) — у клиента появится второе поле «Ключ видеотеки». Пустой ТВ-шаблон — провайдер не предлагается к подключению. EPG провайдера работает, если выше не задан общий адрес.</div>
+                <div class="hintline">Клиент выбирает провайдера и вводит свой ключ. В шаблонах <code>{key}</code> заменяется ключом, <code>{mac}</code> — MAC без двоеточий. Если у видеотеки отдельный ключ, пишите в её шаблоне <code>{vodkey}</code>. Пустой ТВ-шаблон — провайдер не предлагается к подключению. EPG Sharavoz всегда берётся отсюда отдельно и не смешивается с общим EPG.</div>
                 <?php foreach ($providers as $pid => $prow): ?>
                     <div style="margin-top:22px;padding-top:16px;border-top:1px solid #33363a;">
                         <input type="hidden" name="prov_id[]" value="<?= e($pid) ?>">
