@@ -47,6 +47,7 @@ var UI = (function () {
         waitMode: 'activation',
         pauseOpen: false, pauseId: '',
         journalOpen: false, journalOkAt: 0, journalOkCount: 0,
+        journalUploading: false, journalUrl: '',
         exitOpen: false, exitIdx: 0, lastBackAt: 0,
         settingsRows: [], settingsIdx: 0,
         numBuf: '',
@@ -468,6 +469,45 @@ var UI = (function () {
         if (S.screen === 'settings') renderSettings();
     }
 
+    function journalFile(rows) {
+        var out = ['AndrozonTV diagnostic journal', 'Version: ' + (window.ANDROZON.version || ''),
+            'Device: ' + (S.mac || S.deviceId || 'unknown'), 'Created: ' + new Date().toISOString(), ''];
+        for (var i = 0; i < rows.length; i++) {
+            var r = rows[i] || {};
+            out.push(new Date(r.t || 0).toISOString() + ' ' + (r.l || 'I') +
+                ' [' + (r.s || 'app') + '] ' + (r.m || ''));
+        }
+        return out.join('\r\n') + '\r\n';
+    }
+
+    function shareJournal(force) {
+        if (S.journalUploading) return;
+        if (S.journalUrl && !force) return;
+        S.journalUploading = true;
+        qs('#journal-meta').textContent = 'Creating download link…';
+        var base = String(window.ANDROZON.portal || '').replace(/\/+$/, '');
+        var body = journalFile(U.journalRows ? U.journalRows() : []);
+        U.request(base + '/log.php', {
+            method: 'POST', body: body, type: 'json', timeout: 15000,
+            headers: { 'Content-Type': 'text/plain; charset=utf-8' }
+        }).then(function (res) {
+            S.journalUploading = false;
+            if (!res || !res.ok || !res.url) throw new Error('bad response');
+            S.journalUrl = res.url;
+            var qr = window.qrcode(0, 'M');
+            qr.addData(res.url);
+            qr.make();
+            qs('#journal-qr').src = qr.createDataURL(7, 10);
+            qs('#journal-url').textContent = res.url;
+            qs('#journal-share').classList.remove('hidden');
+            paintJournal();
+        }, function () {
+            S.journalUploading = false;
+            paintJournal();
+            toast('Could not create download link', true);
+        });
+    }
+
     function paintJournal() {
         var rows = U.journalRows ? U.journalRows() : [];
         var shown = rows.slice(Math.max(0, rows.length - 38));
@@ -487,8 +527,11 @@ var UI = (function () {
         S.journalOpen = true;
         S.journalOkCount = 0;
         if (U.log) U.log('I', 'ui', 'journal opened');
+        S.journalUrl = '';
+        qs('#journal-share').classList.add('hidden');
         paintJournal();
         qs('#ov-journal').classList.remove('hidden');
+        shareJournal(false);
     }
 
     function closeJournal() {
@@ -498,8 +541,14 @@ var UI = (function () {
 
     function journalKey(code) {
         if (code === K.BACK || code === K.ENTER) { closeJournal(); return true; }
-        if (code === K.GREEN) { paintJournal(); return true; }
-        if (code === K.RED) { if (U.clearJournal) U.clearJournal(); paintJournal(); return true; }
+        if (code === K.GREEN) { shareJournal(true); return true; }
+        if (code === K.RED) {
+            if (U.clearJournal) U.clearJournal();
+            S.journalUrl = '';
+            qs('#journal-share').classList.add('hidden');
+            paintJournal();
+            return true;
+        }
         return true;
     }
 
