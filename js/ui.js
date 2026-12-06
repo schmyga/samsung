@@ -505,18 +505,14 @@ var UI = (function () {
 
     function journalSecretOk() {
         var now = Date.now();
-        /* На некоторых Samsung одно нажатие OK приходит только после отпускания
-           кнопки. 2.2 секунды для пяти отдельных нажатий оказывались слишком
-           коротким окном, поэтому считаем серию с паузами до двух секунд между
-           нажатиями (максимум около восьми секунд на всю комбинацию). */
-        if (now - S.journalOkAt > 2000) S.journalOkCount = 0;
+        /* Реальные пульты Samsung заметно различаются: считаем пять отдельных
+           событий OK с паузой до трёх секунд между ними. */
+        if (now - S.journalOkAt > 3000) S.journalOkCount = 0;
         S.journalOkAt = now;
         S.journalOkCount++;
         if (S.journalOkCount >= 5) { openJournal(); return true; }
-        /* После третьего нажатия даём подтверждение, что телевизор распознал
-           комбинацию. Первые два остаются скрытыми, как и раньше. */
-        if (S.journalOkCount >= 3) toast('LOG ' + S.journalOkCount + '/5');
-        return false;
+        toast('LOG ' + S.journalOkCount + '/5', false, null, 1100);
+        return true;
     }
 
     function waitKey(code) {
@@ -524,8 +520,7 @@ var UI = (function () {
         if (code === K.LEFT) { app().setLang(window.I18N.cycle(-1)); return true; }
         if (code === K.RIGHT) { app().setLang(window.I18N.cycle(1)); return true; }
         if (code === K.ENTER) {
-            if (journalSecretOk()) return true;
-            app().checkSettings();
+            journalSecretOk();
             return true;
         }
         if (code === K.TOOLS || code === K.INFO || code === K.BLUE) { openSettings(); return true; }
@@ -3289,6 +3284,8 @@ var UI = (function () {
     }
 
     function settingsKey(code) {
+        /* Надёжный запасной вход для моделей, которые фильтруют частые OK. */
+        if (code === K.INFO) { openJournal(); return true; }
         if (code === K.BACK || code === K.TOOLS || code === K.BLUE) { closeSettings(); return true; }
         if (code === K.UP) { focusSettings(S.settingsIdx - 1); return true; }
         if (code === K.DOWN) { focusSettings(S.settingsIdx + 1); return true; }
@@ -3299,8 +3296,8 @@ var UI = (function () {
             return true;
         }
         if (code === K.ENTER) {
-            if (S.settingsIdx === 1 && journalSecretOk()) return true;
-            activateSettings();
+            if (S.settingsIdx === 1) journalSecretOk();
+            else activateSettings();
             return true;
         }
         return true;
