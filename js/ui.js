@@ -505,10 +505,17 @@ var UI = (function () {
 
     function journalSecretOk() {
         var now = Date.now();
-        if (now - S.journalOkAt > 2200) S.journalOkCount = 0;
+        /* На некоторых Samsung одно нажатие OK приходит только после отпускания
+           кнопки. 2.2 секунды для пяти отдельных нажатий оказывались слишком
+           коротким окном, поэтому считаем серию с паузами до двух секунд между
+           нажатиями (максимум около восьми секунд на всю комбинацию). */
+        if (now - S.journalOkAt > 2000) S.journalOkCount = 0;
         S.journalOkAt = now;
         S.journalOkCount++;
         if (S.journalOkCount >= 5) { openJournal(); return true; }
+        /* После третьего нажатия даём подтверждение, что телевизор распознал
+           комбинацию. Первые два остаются скрытыми, как и раньше. */
+        if (S.journalOkCount >= 3) toast('LOG ' + S.journalOkCount + '/5');
         return false;
     }
 
