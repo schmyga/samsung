@@ -46,6 +46,7 @@ var UI = (function () {
         supportOpen: false, blocked: false, blockedKind: '', deviceId: '',
         waitMode: 'activation',
         pauseOpen: false, pauseId: '',
+        journalOpen: false, journalOkAt: 0, journalOkCount: 0,
         exitOpen: false, exitIdx: 0, lastBackAt: 0,
         settingsRows: [], settingsIdx: 0,
         numBuf: '',
@@ -467,11 +468,59 @@ var UI = (function () {
         if (S.screen === 'settings') renderSettings();
     }
 
+    function paintJournal() {
+        var rows = U.journalRows ? U.journalRows() : [];
+        var shown = rows.slice(Math.max(0, rows.length - 38));
+        var lines = [];
+        for (var i = 0; i < shown.length; i++) {
+            var r = shown[i] || {};
+            var d = new Date(r.t || 0);
+            var tm = U.pad2(d.getHours()) + ':' + U.pad2(d.getMinutes()) + ':' + U.pad2(d.getSeconds());
+            lines.push(tm + ' ' + (r.l || 'I') + ' [' + (r.s || 'app') + '] ' + (r.m || ''));
+        }
+        qs('#journal-text').textContent = lines.length ? lines.join('\n') : 'No log entries';
+        qs('#journal-meta').textContent = 'v' + (window.ANDROZON.version || '') + ' · ' +
+            (S.mac || S.deviceId || 'no device') + ' · ' + rows.length + ' entries';
+    }
+
+    function openJournal() {
+        S.journalOpen = true;
+        S.journalOkCount = 0;
+        if (U.log) U.log('I', 'ui', 'journal opened');
+        paintJournal();
+        qs('#ov-journal').classList.remove('hidden');
+    }
+
+    function closeJournal() {
+        S.journalOpen = false;
+        qs('#ov-journal').classList.add('hidden');
+    }
+
+    function journalKey(code) {
+        if (code === K.BACK || code === K.ENTER) { closeJournal(); return true; }
+        if (code === K.GREEN) { paintJournal(); return true; }
+        if (code === K.RED) { if (U.clearJournal) U.clearJournal(); paintJournal(); return true; }
+        return true;
+    }
+
+    function journalSecretOk() {
+        var now = Date.now();
+        if (now - S.journalOkAt > 2200) S.journalOkCount = 0;
+        S.journalOkAt = now;
+        S.journalOkCount++;
+        if (S.journalOkCount >= 5) { openJournal(); return true; }
+        return false;
+    }
+
     function waitKey(code) {
         if (code === K.BACK) { showExit(); return true; }
         if (code === K.LEFT) { app().setLang(window.I18N.cycle(-1)); return true; }
         if (code === K.RIGHT) { app().setLang(window.I18N.cycle(1)); return true; }
-        if (code === K.ENTER) { app().checkSettings(); return true; }
+        if (code === K.ENTER) {
+            if (journalSecretOk()) return true;
+            app().checkSettings();
+            return true;
+        }
         if (code === K.TOOLS || code === K.INFO || code === K.BLUE) { openSettings(); return true; }
         return true;
     }
@@ -3242,7 +3291,11 @@ var UI = (function () {
             if (item.action === 'lang') app().setLang(window.I18N.cycle(dir));
             return true;
         }
-        if (code === K.ENTER) { activateSettings(); return true; }
+        if (code === K.ENTER) {
+            if (S.settingsIdx === 1 && journalSecretOk()) return true;
+            activateSettings();
+            return true;
+        }
         return true;
     }
 
@@ -3328,7 +3381,8 @@ var UI = (function () {
                 S.lastBackAt = 0;
             }
 
-            if (S.movieOpen) handled = movieKey(code);
+            if (S.journalOpen) handled = journalKey(code);
+            else if (S.movieOpen) handled = movieKey(code);
             else if (S.searchOpen) handled = searchKey(code);
             else if (S.catsOpen) handled = catsKey(code);
             else if (S.pauseOpen) handled = waitKey(code);
@@ -3352,6 +3406,16 @@ var UI = (function () {
     /* ---------------- инициализация ---------------- */
 
     function init() {
+        if (U.log) {
+            U.log('I', 'app', 'UI init · ' + navigator.userAgent);
+            window.addEventListener('error', function (e) {
+                U.log('E', 'js', (e.message || 'error') + ' @ ' + (e.filename || '') + ':' + (e.lineno || 0));
+            });
+            window.addEventListener('unhandledrejection', function (e) {
+                var reason = e && e.reason;
+                U.log('E', 'promise', reason && reason.message ? reason.message : String(reason || 'rejected'));
+            });
+        }
         fitScreen();
         window.addEventListener('resize', fitScreen);
         document.addEventListener('keydown', onKeyDown, true);

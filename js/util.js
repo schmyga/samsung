@@ -118,15 +118,55 @@ var U = (function () {
         try { localStorage.removeItem('androzontv.' + key); } catch (e) {}
     }
 
+    /* Диагностический журнал: небольшой кольцевой буфер сохраняется между
+       перезапусками, но никогда не записывает пароли, ключи и query-значения. */
+    var JOURNAL_KEY = 'androzontv.journal';
+    var journal = [];
+    try { journal = JSON.parse(localStorage.getItem(JOURNAL_KEY) || '[]') || []; } catch (e) { journal = []; }
+    if (!(journal instanceof Array)) journal = [];
+
+    function safeUrl(url) {
+        var s = String(url || '');
+        var q = s.indexOf('?');
+        if (q < 0) return s.substring(0, 180);
+        var base = s.substring(0, q);
+        var names = [], parts = s.substring(q + 1).split('&');
+        for (var i = 0; i < parts.length && i < 12; i++) {
+            var k = parts[i].split('=')[0];
+            if (k) names.push(decodeURIComponent(k));
+        }
+        return (base + (names.length ? '?{' + names.join(',') + '}' : '')).substring(0, 220);
+    }
+
+    function log(level, scope, message) {
+        var row = { t: Date.now(), l: String(level || 'I').charAt(0).toUpperCase(),
+            s: String(scope || 'app').substring(0, 18), m: String(message || '').substring(0, 500) };
+        journal.push(row);
+        if (journal.length > 250) journal.splice(0, journal.length - 250);
+        try { localStorage.setItem(JOURNAL_KEY, JSON.stringify(journal)); } catch (e) {}
+        return row;
+    }
+
+    function journalRows() { return journal.slice(0); }
+    function clearJournal() {
+        journal = [];
+        try { localStorage.removeItem(JOURNAL_KEY); } catch (e) {}
+        log('I', 'journal', 'journal cleared');
+    }
+
     function request(url, opts) {
         opts = opts || {};
         return new Promise(function (resolve, reject) {
             var xhr = new XMLHttpRequest();
             var finished = false;
+            var started = Date.now();
+            var label = (opts.method || 'GET') + ' ' + safeUrl(url);
+            log('I', 'http', label);
 
             function fail(msg) {
                 if (finished) return;
                 finished = true;
+                log('E', 'http', label + ' · ' + (Date.now() - started) + 'ms · ' + msg);
                 reject(new Error(msg));
             }
 
@@ -144,6 +184,9 @@ var U = (function () {
             xhr.onload = function () {
                 if (finished) return;
                 if (xhr.status < 200 || xhr.status >= 300) { fail(tr('err.http', { code: xhr.status })); return; }
+                var size = 0;
+                try { size = xhr.responseText ? xhr.responseText.length : (xhr.response ? xhr.response.byteLength || 0 : 0); } catch (eSize) {}
+                log('I', 'http', label + ' · ' + xhr.status + ' · ' + (Date.now() - started) + 'ms · ' + size + 'b');
                 if (opts.type === 'json') {
                     var raw = xhr.responseText;
                     /* Большой JSON (каталог фильмов/сериалов на 5–15 МБ) разбираем
@@ -215,6 +258,7 @@ var U = (function () {
         decodeB64Utf8: decodeB64Utf8, unescXml: unescXml,
         storageSet: storageSet, storageGet: storageGet, storageDel: storageDel,
         request: request, encodeParams: encodeParams, debounce: debounce, hash: hash,
+        log: log, journalRows: journalRows, clearJournal: clearJournal, safeUrl: safeUrl,
         isHttpUrl: isHttpUrl
     };
 })();

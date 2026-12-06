@@ -360,6 +360,7 @@ var App = (function () {
         if (UI.isPauseOpen && UI.isPauseOpen()) UI.hidePause();
         var changed = profileKey(prof) !== profileKey(state.profile);
         if (changed) {
+            if (U.log) U.log('I', 'config', 'profile changed · ' + (prof.kind || 'unknown'));
             vodSeenReset();
             archMapReset();
             /* Настройки изменились на клиентском портале во время просмотра.
@@ -591,6 +592,7 @@ var App = (function () {
     }
 
     function start() {
+        if (U.log) U.log('I', 'app', 'start v' + window.ANDROZON.version);
         var cached = normalizeProfile(U.storageGet('profile', null), null);
         state.booting = true;
         UI.boot();
@@ -2168,6 +2170,7 @@ var App = (function () {
 
         function open(url) {
             if (token !== state.playToken) return;
+            if (U.log) U.log('I', opts.live ? 'live' : 'player', 'open ' + U.safeUrl(url));
             window.Player.play(url, {
                 live: opts.live,
                 startAt: opts.startAt || 0,
@@ -2180,11 +2183,13 @@ var App = (function () {
                 onError: function (msg) {
                     if (token !== state.playToken) return;
                     if (msg) lastMsg = msg;
+                    if (U.log) U.log('E', opts.live ? 'live' : 'player', String(msg || 'playback error'));
                     attempt();
                 }
             }).then(function () {
                 /* поток открылся — прошлые неудачи больше не считаем */
                 if (token === state.playToken) {
+                    if (U.log) U.log('I', opts.live ? 'live' : 'player', 'opened');
                     state.failCount = 0;
                     state.failAt = 0;
                 }
