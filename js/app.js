@@ -168,11 +168,13 @@ var App = (function () {
         if (status && status !== 'active' && status !== '1' && status !== 'enabled') {
             return { state: 'disabled', update: res.update || null };
         }
-        var prof = normalizeProfile((device && device.profile) || res.profile || (res.kind ? res : null), device);
-        if (!prof) return { state: 'empty', known: !!device, update: res.update || null };
         var act = device ? device.activated : undefined;
         var activated = !(act === false || act === 0 || act === '0' || act === 'false');
-        return { state: 'ok', profile: prof, activated: activated, update: res.update || null };
+        var prof = normalizeProfile((device && device.profile) || res.profile || (res.kind ? res : null), device);
+        /* Активация не зависит от плейлиста: пустая карточка после Telegram
+           всё равно должна сразу показать на ТВ зелёное «ОК». */
+        if (!prof) return { state: 'empty', known: !!device, activated: activated, update: res.update || null };
+        return { state: 'ok', known: !!device, profile: prof, activated: activated, update: res.update || null };
     }
 
     function adoptProfile(p) {
@@ -236,7 +238,9 @@ var App = (function () {
                 }
                 return;
             }
-            state.nextCheck = now + (wait || blocked || paused ? 10000 : 45000);
+            /* Портал обещает синхронизацию примерно за 20 секунд: активный
+               телевизор тоже опрашиваем каждые 15 секунд, а не раз в 45. */
+            state.nextCheck = now + (wait || blocked || paused ? 10000 : 15000);
             checkConfig(false);
         }, 1000);
     }
@@ -325,6 +329,11 @@ var App = (function () {
                 return;
             }
             var parsed = parseDevice(res);
+            if (parsed.known && parsed.activated !== undefined) {
+                state.activated = parsed.activated;
+                if (UI.paintActivation) UI.paintActivation();
+                if (U.log) U.log('I', 'config', 'activation=' + (parsed.activated ? 'yes' : 'no'));
+            }
             if (parsed.state === 'ok') {
                 state.activated = parsed.activated;
                 adoptPortalMac(parsed.profile.deviceMac);

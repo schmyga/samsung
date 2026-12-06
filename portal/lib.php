@@ -446,6 +446,77 @@ function device_find($mac)
     return null;
 }
 
+function device_profile_has_source($dev)
+{
+    $p = isset($dev['profile']) && is_array($dev['profile']) ? $dev['profile'] : array();
+    if (!empty($p['playlists']) && is_array($p['playlists'])) {
+        foreach ($p['playlists'] as $pl) {
+            $u = is_array($pl) ? (string)($pl['url'] ?? '') : (string)$pl;
+            if (trim($u) !== '') return true;
+        }
+    }
+    return trim((string)($p['liveUrl'] ?? '')) !== '' || trim((string)($p['host'] ?? '')) !== '';
+}
+
+/* Телевизор может присылать одновременно аппаратный MAC и стабильный ID.
+   Если портал раньше создал две карточки, объединяем их атомарно: иначе API
+   мог читать неактивную карточку по MAC, хотя на сайте активирована ID-карточка. */
+function device_resolve($mac, $id)
+{
+    $mac = norm_mac($mac);
+    $id = norm_mac($id);
+    $all = devices_load();
+    $findKey = function ($value) use ($all) {
+        if ($value === '') return '';
+        if (isset($all[$value])) return $value;
+        foreach ($all as $key => $dev) {
+            foreach ((isset($dev['aliases']) && is_array($dev['aliases'])) ? $dev['aliases'] : array() as $alias) {
+                if (norm_mac($alias) === $value) return $key;
+            }
+        }
+        return '';
+    };
+    $mk = $findKey($mac);
+    $ik = $findKey($id);
+    if ($mk === '' && $ik === '') return null;
+    if ($mk === '' || $ik === '' || $mk === $ik) return $all[$mk !== '' ? $mk : $ik];
+
+    $a = $all[$mk];
+    $b = $all[$ik];
+    /* Основным адресом оставляем реальный MAC; профиль берём из карточки,
+       где источник заполнен и которая обновлялась позднее. */
+    $primaryKey = strpos($mk, 'ID-') !== 0 ? $mk : (strpos($ik, 'ID-') !== 0 ? $ik :
+        (((int)($a['updated'] ?? 0) >= (int)($b['updated'] ?? 0)) ? $mk : $ik));
+    $otherKey = $primaryKey === $mk ? $ik : $mk;
+    $primary = $all[$primaryKey];
+    $other = $all[$otherKey];
+    $pHas = device_profile_has_source($primary);
+    $oHas = device_profile_has_source($other);
+    if ((!$pHas && $oHas) || ($pHas === $oHas && (int)($other['updated'] ?? 0) > (int)($primary['updated'] ?? 0))) {
+        $primary['profile'] = $other['profile'] ?? array();
+        if (!empty($other['name'])) $primary['name'] = $other['name'];
+    }
+    $primary['activated'] = !empty($primary['activated']) || !empty($other['activated']);
+    if ($primary['activated']) {
+        $primary['activated_at'] = max((int)($primary['activated_at'] ?? 0), (int)($other['activated_at'] ?? 0));
+        $primary['activation_requested'] = 0;
+    }
+    $seen = array();
+    foreach (array_merge(array($otherKey), (array)($primary['aliases'] ?? array()), (array)($other['aliases'] ?? array())) as $alias) {
+        $n = norm_mac($alias);
+        if ($n !== '' && $n !== $primaryKey) $seen[$n] = true;
+    }
+    $primary['aliases'] = array_keys($seen);
+    $primary['first_seen'] = min(array_filter(array((int)($primary['first_seen'] ?? 0),
+        (int)($other['first_seen'] ?? 0))) ?: array(0));
+    $primary['updated'] = time();
+    $primary['mac'] = $primaryKey;
+    unset($all[$otherKey]);
+    $all[$primaryKey] = $primary;
+    devices_save($all);
+    return $primary;
+}
+
 function device_put($device)
 {
     $mac = norm_mac($device['mac'] ?? '');

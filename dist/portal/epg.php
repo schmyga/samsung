@@ -904,8 +904,7 @@ $mac = norm_mac($_POST['mac'] ?? $_GET['mac'] ?? '');
 $devId = norm_mac($_POST['id'] ?? $_GET['id'] ?? '');
 if ($mac === '' && $devId === '') epg_error(400, 'bad_mac');
 
-$dev = $mac !== '' ? device_find($mac) : null;
-if (!$dev && $devId !== '') $dev = device_find($devId);
+$dev = device_resolve($mac, $devId);
 if (!$dev) epg_error(404, 'not_found');
 if ((string)($dev['status'] ?? 'active') !== 'active') epg_error(403, 'paused');
 
