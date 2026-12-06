@@ -42,7 +42,8 @@ var App = (function () {
         libAt: {},
         vodGen: 0,
         firstRun: 0,
-        activated: true
+        activated: true,
+        loggedActivation: null
     };
 
     /* ---------------- профиль и источник ---------------- */
@@ -218,7 +219,9 @@ var App = (function () {
 
     function fetchConfig() {
         return ensureAddress().then(function () {
-            return U.request(configUrl(), { type: 'json', timeout: 15000 });
+            /* Успешный 15-секундный опрос не засоряет кольцевой журнал;
+               ошибки request всё равно записывает. */
+            return U.request(configUrl(), { type: 'json', timeout: 15000, quiet: true });
         });
     }
 
@@ -332,7 +335,10 @@ var App = (function () {
             if (parsed.known && parsed.activated !== undefined) {
                 state.activated = parsed.activated;
                 if (UI.paintActivation) UI.paintActivation();
-                if (U.log) U.log('I', 'config', 'activation=' + (parsed.activated ? 'yes' : 'no'));
+                if (U.log && state.loggedActivation !== parsed.activated) {
+                    state.loggedActivation = parsed.activated;
+                    U.log('I', 'config', 'activation=' + (parsed.activated ? 'yes' : 'no'));
+                }
             }
             if (parsed.state === 'ok') {
                 state.activated = parsed.activated;
@@ -2470,8 +2476,10 @@ var App = (function () {
 
     /* Архив догнал эфир: меняем поток молча, без плашки и без паузы
        интерфейса — зритель просто продолжает смотреть канал. */
-    function catchupBackLive(channel, ctx) {
+    function catchupBackLive(channel, ctx, reason) {
         if (!ctx || state.now !== ctx.now) return;
+        if (U.log) U.log('I', 'archive', 'return live · ' + (reason || 'archive edge') +
+            ' · ' + ((channel && channel.name) || 'channel'));
         state.catchupCtx = null;
         playLive(channel, ctx.list);
     }
@@ -2556,6 +2564,8 @@ var App = (function () {
         }
         ctx.pendingAbs = nextAbs;
         ctx.serverSeeked = true;
+        if (U.log) U.log('I', 'archive', 'seek ' + (deltaMs >= 0 ? '+' : '') +
+            Math.round(deltaMs / 1000) + 's · target ' + new Date(nextAbs).toISOString());
         ctx.lastEdge = 0; /* сброс защиты от обрыва, чтобы откат назад не считался сбоем */
         var progDur = Math.max(1000, (ctx.prog.stop || 0) - (ctx.prog.start || 0));
         UI.updatePlayerProgress({
@@ -2592,12 +2602,18 @@ var App = (function () {
         if (start > prog.start + 2000) ctx.serverSeeked = true;
         var target = { start: start, stop: stop, title: prog.title, desc: prog.desc };
         var links = catchupLinks(channel, target, ctx);
-        if (!links.length) { catchupBackLive(channel, ctx); return; }
+        if (U.log) U.log('I', 'archive', 'open · ' + (channel.name || 'channel') + ' · ' +
+            (prog.title || 'programme') + ' · ' + new Date(start).toISOString() +
+            '…' + new Date(stop).toISOString() + ' · variants=' + links.length);
+        if (!links.length) { catchupBackLive(channel, ctx, 'no variants'); return; }
         if (changed) UI.setPlayerNow(prog.title, prog.stop, prog.start);
         playVariants(links, {
             live: false,
             onEnd: continueCatchup,
-            onFail: function () { catchupBackLive(channel, ctx); }
+            onFail: function () {
+                if (U.log) U.log('E', 'archive', 'all stream variants failed');
+                catchupBackLive(channel, ctx, 'stream failure');
+            }
         });
     }
 
@@ -2612,6 +2628,9 @@ var App = (function () {
         var end = Math.min(prog.stop, Date.now());
         var target = { start: start, stop: end, title: prog.title, desc: prog.desc };
         var vars = state.provider.catchupVariants(channel, target) || [];
+        if (U.log) U.log('I', 'archive', 'select · ' + (channel.name || 'channel') + ' · ' +
+            (prog.title || 'programme') + ' · ' + new Date(start).toISOString() +
+            '…' + new Date(end).toISOString() + ' · variants=' + vars.length);
         state.catchupCtx = {
             channel: channel, prog: prog, list: liveItems, now: now, startAbs: start,
             schedule: schedule || null, varIdx: -1, playerBasePosition: null
@@ -2634,7 +2653,12 @@ var App = (function () {
                 return;
             }
             state.catchupCtx.varIdx = vars.indexOf(url);
-            playVariants([url], { live: false, onEnd: continueCatchup });
+            if (U.log) U.log('I', 'archive', 'variant=' + state.catchupCtx.varIdx + ' selected');
+            playVariants([url], {
+                live: false,
+                onEnd: continueCatchup,
+                onFail: function () { if (U.log) U.log('E', 'archive', 'selected stream failed'); }
+            });
         });
     }
 

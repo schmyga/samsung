@@ -161,7 +161,7 @@ var U = (function () {
             var finished = false;
             var started = Date.now();
             var label = (opts.method || 'GET') + ' ' + safeUrl(url);
-            log('I', 'http', label);
+            if (!opts.quiet) log('I', 'http', label);
 
             function fail(msg) {
                 if (finished) return;
@@ -186,7 +186,7 @@ var U = (function () {
                 if (xhr.status < 200 || xhr.status >= 300) { fail(tr('err.http', { code: xhr.status })); return; }
                 var size = 0;
                 try { size = xhr.responseText ? xhr.responseText.length : (xhr.response ? xhr.response.byteLength || 0 : 0); } catch (eSize) {}
-                log('I', 'http', label + ' · ' + xhr.status + ' · ' + (Date.now() - started) + 'ms · ' + size + 'b');
+                if (!opts.quiet) log('I', 'http', label + ' · ' + xhr.status + ' · ' + (Date.now() - started) + 'ms · ' + size + 'b');
                 if (opts.type === 'json') {
                     var raw = xhr.responseText;
                     /* Большой JSON (каталог фильмов/сериалов на 5–15 МБ) разбираем
