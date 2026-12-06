@@ -271,8 +271,16 @@
         </div>
         <div class="journal-close">BACK / OK — CLOSE</div>
       </div>
-      <pre id="journal-text" class="journal-text"></pre>
-      <div class="journal-help">GREEN — REFRESH &nbsp;&nbsp; RED — CLEAR</div>
+      <div class="journal-body">
+        <pre id="journal-text" class="journal-text"></pre>
+        <div id="journal-share" class="journal-share hidden">
+          <img id="journal-qr" class="journal-qr" alt="Log download QR">
+          <div class="journal-share-title">DOWNLOAD TXT</div>
+          <div id="journal-url" class="journal-url"></div>
+          <div class="journal-expire">Available for 24 hours</div>
+        </div>
+      </div>
+      <div class="journal-help">GREEN — CREATE QR / REFRESH &nbsp;&nbsp; RED — CLEAR</div>
     </div>
   </div>
 
@@ -281,6 +289,7 @@
 
 <script src="$WEBAPIS/webapis/webapis.js"></script>
 <script src="js/pako.js"></script>
+<script src="js/qrcode.js"></script>
 <script src="js/config.js"></script>
 <script src="js/i18n.js"></script>
 <script src="js/util.js"></script>
