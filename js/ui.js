@@ -46,6 +46,7 @@ var UI = (function () {
         supportOpen: false, blocked: false, blockedKind: '', deviceId: '',
         waitMode: 'activation',
         pauseOpen: false, pauseId: '',
+        journalOpen: false, journalOkAt: 0, journalOkCount: 0,
         exitOpen: false, exitIdx: 0, lastBackAt: 0,
         settingsRows: [], settingsIdx: 0,
         numBuf: '',
@@ -467,11 +468,59 @@ var UI = (function () {
         if (S.screen === 'settings') renderSettings();
     }
 
+    function paintJournal() {
+        var rows = U.journalRows ? U.journalRows() : [];
+        var shown = rows.slice(Math.max(0, rows.length - 38));
+        var lines = [];
+        for (var i = 0; i < shown.length; i++) {
+            var r = shown[i] || {};
+            var d = new Date(r.t || 0);
+            var tm = U.pad2(d.getHours()) + ':' + U.pad2(d.getMinutes()) + ':' + U.pad2(d.getSeconds());
+            lines.push(tm + ' ' + (r.l || 'I') + ' [' + (r.s || 'app') + '] ' + (r.m || ''));
+        }
+        qs('#journal-text').textContent = lines.length ? lines.join('\n') : 'No log entries';
+        qs('#journal-meta').textContent = 'v' + (window.ANDROZON.version || '') + ' · ' +
+            (S.mac || S.deviceId || 'no device') + ' · ' + rows.length + ' entries';
+    }
+
+    function openJournal() {
+        S.journalOpen = true;
+        S.journalOkCount = 0;
+        if (U.log) U.log('I', 'ui', 'journal opened');
+        paintJournal();
+        qs('#ov-journal').classList.remove('hidden');
+    }
+
+    function closeJournal() {
+        S.journalOpen = false;
+        qs('#ov-journal').classList.add('hidden');
+    }
+
+    function journalKey(code) {
+        if (code === K.BACK || code === K.ENTER) { closeJournal(); return true; }
+        if (code === K.GREEN) { paintJournal(); return true; }
+        if (code === K.RED) { if (U.clearJournal) U.clearJournal(); paintJournal(); return true; }
+        return true;
+    }
+
+    function journalSecretOk() {
+        var now = Date.now();
+        if (now - S.journalOkAt > 2200) S.journalOkCount = 0;
+        S.journalOkAt = now;
+        S.journalOkCount++;
+        if (S.journalOkCount >= 5) { openJournal(); return true; }
+        return false;
+    }
+
     function waitKey(code) {
         if (code === K.BACK) { showExit(); return true; }
         if (code === K.LEFT) { app().setLang(window.I18N.cycle(-1)); return true; }
         if (code === K.RIGHT) { app().setLang(window.I18N.cycle(1)); return true; }
-        if (code === K.ENTER) { app().checkSettings(); return true; }
+        if (code === K.ENTER) {
+            if (journalSecretOk()) return true;
+            app().checkSettings();
+            return true;
+        }
         if (code === K.TOOLS || code === K.INFO || code === K.BLUE) { openSettings(); return true; }
         return true;
     }
@@ -522,34 +571,73 @@ var UI = (function () {
             applyData(tab, keepCat ? S.catIdx : 0);
             primeTab(tab);
         }, function () {
-            /* Сеть на старте бывает ещё не готова: не пугаем сообщением,
-               делаем одну тихую повторную попытку, а ошибку покажем только
-               если и она не удалась. */
+            /* Сеть на старте или сервер видеотеки бывает перегружен: делаем
+               две тихие повторные попытки с паузой, прежде чем показать ошибку. */
             loadingStop();
             applyData(tab, 0);
-            setTimeout(function () {
-                if (S.tab !== tab || S.screen !== 'browse') return;
-                app().ensureTab(tab).then(function () {
+            function retryTab(attempt) {
+                setTimeout(function () {
                     if (S.tab !== tab || S.screen !== 'browse') return;
-                    applyData(tab, true);
-                    primeTab(tab);
-                }, function (e) {
-                    if (S.tab !== tab || S.screen !== 'browse') return;
-                    toast((e && e.message) || T('err.load'), true);
-                });
-            }, 2200);
+                    if (!app().isLoaded(tab)) loading(T('loading.tab', { name: tabName(tab).toLowerCase() }));
+                    app().ensureTab(tab).then(function () {
+                        loadingStop();
+                        if (S.tab !== tab || S.screen !== 'browse') return;
+                        applyData(tab, true);
+                        primeTab(tab);
+                    }, function (e) {
+                        loadingStop();
+                        if (S.tab !== tab || S.screen !== 'browse') return;
+                        if (attempt < 2) {
+                            retryTab(attempt + 1);
+                            return;
+                        }
+                        toast((e && e.message) || T('err.load'), true);
+                    });
+                }, attempt === 0 ? 1500 : 3000);
+            }
+            retryTab(0);
         });
     }
 
-    /* Пустая вкладка видеотеки сама запускает подкачку каталога: иначе
-       первые минуты после включения список стоит пустым, пока фоновый
-       обход не докачает категории, и выглядит как «фильмов нет». */
+    /* Пустая вкладка видеотеки сразу подгружает первую непустую категорию
+       с индикатором загрузки, а следом в фоне запускает докачку остального
+       каталога: так первый заход в «Фильмы» или «Сериалы» открывает постеры
+       за 1–2 секунды вместо пустого экрана или зависшего сканирования. */
     function primeTab(tab) {
         if (tab === 'live' || !app().ensureNew || !app().scanInfo) return;
         if ((app().items(tab) || []).length) return;
         var si = app().scanInfo(tab);
-        if (si.running || si.done) return;
-        app().ensureNew(tab).catch(function () {});
+        if (si.running) return;
+        var list = app().cats ? (app().cats(tab) || []) : [];
+        if (!list.length || !app().isLazy || !app().isLazy(tab) || !app().ensureCat) {
+            if (!si.done) app().ensureNew(tab).catch(function () {});
+            return;
+        }
+        loading(T('loading.tab', { name: tabName(tab).toLowerCase() }));
+        var idx = 0;
+        function loadFirstNonEmpty() {
+            if (S.tab !== tab || S.screen !== 'browse') {
+                loadingStop();
+                return;
+            }
+            if ((app().items(tab) || []).length || idx >= list.length || idx >= 5) {
+                loadingStop();
+                if ((app().items(tab) || []).length) {
+                    applyFilter(true);
+                    if (!overlayOpen()) focusZone();
+                }
+                app().ensureNew(tab).catch(function () {});
+                return;
+            }
+            var c = list[idx++];
+            if (!c || !c.id) { loadFirstNonEmpty(); return; }
+            app().ensureCat(tab, c.id).then(function () {
+                loadFirstNonEmpty();
+            }, function () {
+                loadFirstNonEmpty();
+            });
+        }
+        loadFirstNonEmpty();
     }
 
     function reload() {
@@ -795,6 +883,19 @@ var UI = (function () {
         return box;
     }
 
+    function formatRowEpg(list) {
+        if (!list || !list.length) return '';
+        var nn = EPG.nowNext(list, Date.now());
+        /* в строке канала только текущая передача: следующую видно в EPG.
+           Если сейчас ничего не идёт — показываем ближайшую будущую,
+           она сама станет текущей, когда начнётся. */
+        var text = nn.now ? U.fmtClock(nn.now.start) + ' · ' + nn.now.title : '';
+        if (!text && nn.next) {
+            text = T('epg.soon', { t: U.fmtClock(nn.next.start) }) + ' · ' + nn.next.title;
+        }
+        return text;
+    }
+
     function renderLiveRow(item, idx) {
         var row = el('div', 'row');
         row.setAttribute('data-i', String(idx));
@@ -804,7 +905,8 @@ var UI = (function () {
 
         var txt = el('div', 'txt');
         txt.appendChild(channelNameEl('name', item));
-        var epg = el('span', 'epg', '');
+        var cachedEpg = app().epgCached ? app().epgCached(item) : null;
+        var epg = el('span', 'epg', cachedEpg ? formatRowEpg(cachedEpg) : '');
         epg.setAttribute('data-epg', '1');
         txt.appendChild(epg);
         row.appendChild(txt);
@@ -1105,17 +1207,11 @@ var UI = (function () {
 
     function paintRowEpg(chId, list) {
         var rows = qsa('#items .row');
-        var nn = EPG.nowNext(list, Date.now());
-        /* в строке канала только текущая передача: следующую видно в EPG.
-           Если сейчас ничего не идёт — показываем ближайшую будущую,
-           она сама станет текущей, когда начнётся. */
-        var text = nn.now ? U.fmtClock(nn.now.start) + ' · ' + nn.now.title : '';
-        if (!text && nn.next) {
-            text = T('epg.soon', { t: U.fmtClock(nn.next.start) }) + ' · ' + nn.next.title;
-        }
+        var text = formatRowEpg(list);
+        var idStr = String(chId || '');
         for (var i = 0; i < rows.length; i++) {
             var it = S.view[parseInt(rows[i].getAttribute('data-i'), 10)];
-            if (!it || it.id !== chId) continue;
+            if (!it || String(it.id || '') !== idStr) continue;
             var node = rows[i].getElementsByClassName('epg')[0];
             if (node) node.textContent = text || T('epg.noData');
             applyRowLogo(rows[i], it);
@@ -1149,14 +1245,23 @@ var UI = (function () {
     }
 
     /* Плейлист мог умолчать про архив — проверяем видимые каналы по
-       одному, не открывая их: точки появляются сами. */
+       одному, не открывая их: точки появляются сами. В первые 25 секунд
+       после запуска или пока закрыт список поверх плеера не дергаем десятки
+       .m3u8-запросов, чтобы не нагружать сеть и процессор телевизора. */
     var probeCatchupBusy = false;
+    var uiCreatedAt = Date.now();
     function probeVisibleCatchup() {
         if (S.tab !== 'live' || !S.view.length || !app().probeCatchup) return;
+        if (S.playerOpen && !S.browseOver) return;
         if (probeCatchupBusy) return;
+        var waitStartup = Math.max(0, 25000 - (Date.now() - uiCreatedAt));
+        if (waitStartup > 0) {
+            setTimeout(probeVisibleCatchup, waitStartup + 200);
+            return;
+        }
         var rows = qsa('#items .row');
         var list = [];
-        for (var i = 0; i < rows.length; i++) {
+        for (var i = 0; i < rows.length && list.length < 18; i++) {
             var it = S.view[parseInt(rows[i].getAttribute('data-i'), 10)];
             if (it && !it.archiveProbed && !app().canCatchup(it)) list.push(it);
         }
@@ -1164,16 +1269,16 @@ var UI = (function () {
         probeCatchupBusy = true;
         var idx = 0;
         function next() {
-            if (S.tab !== 'live' || idx >= list.length) {
+            if (S.tab !== 'live' || (S.playerOpen && !S.browseOver) || idx >= list.length) {
                 probeCatchupBusy = false;
                 return;
             }
             var ch = list[idx++];
             app().probeCatchup(ch).then(function (ok) {
                 if (ok) repaintArcDots();
-                setTimeout(next, 600);
+                setTimeout(next, 1400);
             }, function () {
-                setTimeout(next, 600);
+                setTimeout(next, 1400);
             });
         }
         next();
@@ -2057,15 +2162,22 @@ var UI = (function () {
                 : T('epg.count', { n: S.epgList.length });
             renderEpg();
         }
-        /* Сразу показываем текущую программу из кэша, а накопленный архив
-           подставляем поверх, когда портал его отдаст. */
-        app().epgFor(channel).then(function (list) {
-            if (list && list.length) paintEpg(list, false);
-        }, function () {});
+        /* Чтобы в первые секунды в окне EPG не мелькал огрызок «только сегодня
+           и завтра» из лёгкого кэша списка каналов, сразу запрашиваем полное
+           14-дневное расписание канала (оно уже прогрето при переключении,
+           либо приходит от портала за долю секунды для одного канала). */
         var deepFor = app().epgDeepFor || app().epgFor;
+        var lightFallbackTimer = setTimeout(function () {
+            if (!S.epgOpen || token !== S.epgReq || deepDone) return;
+            app().epgFor(channel).then(function (list) {
+                if (list && list.length) paintEpg(list, false);
+            }, function () {});
+        }, 1200);
         deepFor(channel).then(function (list) {
+            clearTimeout(lightFallbackTimer);
             paintEpg(list, true);
         }, function () {
+            clearTimeout(lightFallbackTimer);
             if (!S.epgOpen || token !== S.epgReq) return;
             if (!S.epgList.length) qs('#epg-sub').textContent = T('epg.unavailable');
             renderEpg();
@@ -2975,6 +3087,12 @@ var UI = (function () {
 
     function seekRelative(dir) {
         var ms = seekStepMs();
+        var delta = dir < 0 ? -ms : ms;
+        if (S.playerMedia && S.playerMedia.catchup && app().seekCatchupBy && app().seekCatchupBy(delta)) {
+            showOsd();
+            setPlayerHint((dir < 0 ? '−' : '+') + U.fmtTime(ms));
+            return;
+        }
         var pos = window.Player.position();
         var target = dir < 0 ? Math.max(0, pos - ms) : pos + ms;
         window.Player.seek(target);
@@ -3055,8 +3173,24 @@ var UI = (function () {
         if (code === K.LEFT) { seekRelative(-1); return true; }
         if (code === K.RIGHT) { seekRelative(1); return true; }
         var pos = window.Player.position();
-        if (code === K.REW) { window.Player.seek(Math.max(0, pos - 300000)); return true; }
-        if (code === K.FF) { window.Player.seek(pos + 300000); return true; }
+        if (code === K.REW) {
+            if (S.playerMedia && S.playerMedia.catchup && app().seekCatchupBy && app().seekCatchupBy(-300000)) {
+                showOsd();
+                setPlayerHint('−05:00');
+                return true;
+            }
+            window.Player.seek(Math.max(0, pos - 300000));
+            return true;
+        }
+        if (code === K.FF) {
+            if (S.playerMedia && S.playerMedia.catchup && app().seekCatchupBy && app().seekCatchupBy(300000)) {
+                showOsd();
+                setPlayerHint('+05:00');
+                return true;
+            }
+            window.Player.seek(pos + 300000);
+            return true;
+        }
         return true;
     }
 
@@ -3157,7 +3291,11 @@ var UI = (function () {
             if (item.action === 'lang') app().setLang(window.I18N.cycle(dir));
             return true;
         }
-        if (code === K.ENTER) { activateSettings(); return true; }
+        if (code === K.ENTER) {
+            if (S.settingsIdx === 1 && journalSecretOk()) return true;
+            activateSettings();
+            return true;
+        }
         return true;
     }
 
@@ -3243,7 +3381,8 @@ var UI = (function () {
                 S.lastBackAt = 0;
             }
 
-            if (S.movieOpen) handled = movieKey(code);
+            if (S.journalOpen) handled = journalKey(code);
+            else if (S.movieOpen) handled = movieKey(code);
             else if (S.searchOpen) handled = searchKey(code);
             else if (S.catsOpen) handled = catsKey(code);
             else if (S.pauseOpen) handled = waitKey(code);
@@ -3267,6 +3406,16 @@ var UI = (function () {
     /* ---------------- инициализация ---------------- */
 
     function init() {
+        if (U.log) {
+            U.log('I', 'app', 'UI init · ' + navigator.userAgent);
+            window.addEventListener('error', function (e) {
+                U.log('E', 'js', (e.message || 'error') + ' @ ' + (e.filename || '') + ':' + (e.lineno || 0));
+            });
+            window.addEventListener('unhandledrejection', function (e) {
+                var reason = e && e.reason;
+                U.log('E', 'promise', reason && reason.message ? reason.message : String(reason || 'rejected'));
+            });
+        }
         fitScreen();
         window.addEventListener('resize', fitScreen);
         document.addEventListener('keydown', onKeyDown, true);
@@ -3354,6 +3503,7 @@ var UI = (function () {
         setProfileName: setProfileName,
         catalogUpdate: catalogUpdate,
         repaintArcDots: repaintArcDots,
+        paintChannelRowEpg: paintRowEpg,
         sortNewest: sortNewest,
         refresh: function () { reload(); },
         state: S
