@@ -675,3 +675,16 @@ html.playing body,
 html.playing #app,
 body.playing,
 body.playing #app { background: transparent !important; }
+
+/* ---------- hidden diagnostic journal (5x OK on MAC) ---------- */
+.journal-panel { width: 1680px; height: 920px; padding: 34px 40px 28px; border-radius: 18px;
+    background: rgba(10,13,16,.98); border: 2px solid #59636d; box-shadow: 0 22px 80px rgba(0,0,0,.75);
+    display: flex; flex-direction: column; }
+.journal-head { display: flex; align-items: flex-start; justify-content: space-between; padding-bottom: 18px;
+    border-bottom: 1px solid #394149; }
+.journal-title { color: #f0f4f7; font-size: 32px; font-weight: 700; letter-spacing: 2px; }
+.journal-meta { color: #92a0ad; font-size: 17px; margin-top: 7px; }
+.journal-close { color: #8f9aa4; font-size: 17px; padding-top: 8px; }
+.journal-text { flex: 1; overflow: hidden; margin: 20px 0 12px; color: #cdd6dd; font: 17px/1.42 Consolas, monospace;
+    white-space: pre-wrap; word-break: break-word; }
+.journal-help { color: #91a0ab; text-align: center; font-size: 16px; letter-spacing: 1px; }
