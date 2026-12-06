@@ -18,7 +18,7 @@ function log_cleanup($dir)
 {
     $now = time();
     foreach ((array)glob($dir . '/*.txt') as $f) {
-        if (is_file($f) && $now - (int)@filemtime($f) > 86400) @unlink($f);
+        if (is_file($f) && $now - (int)@filemtime($f) > 3600) @unlink($f);
     }
 }
 
@@ -44,12 +44,12 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     $base = ($https ? 'https' : 'http') . '://' . ($_SERVER['HTTP_HOST'] ?? 'iptv.androzon.de');
     $path = rtrim(str_replace('\\', '/', dirname($_SERVER['SCRIPT_NAME'] ?? '/')), '/');
     $url = $base . $path . '/log.php?t=' . $token;
-    json_out(array('ok' => true, 'url' => $url, 'download' => $url . '&download=1', 'expires' => time() + 86400));
+    json_out(array('ok' => true, 'url' => $url, 'download' => $url . '&download=1', 'expires' => time() + 3600));
 }
 
 $token = log_token($_GET['t'] ?? '');
 $file = $token !== '' ? $dir . '/' . $token . '.txt' : '';
-if ($file === '' || !is_file($file) || time() - (int)@filemtime($file) > 86400) {
+if ($file === '' || !is_file($file) || time() - (int)@filemtime($file) > 3600) {
     http_response_code(404);
     header('Content-Type: text/plain; charset=utf-8');
     echo "Log not found or expired.";
@@ -64,4 +64,4 @@ if (isset($_GET['download'])) {
 }
 $url = 'log.php?t=' . htmlspecialchars($token, ENT_QUOTES, 'UTF-8') . '&download=1';
 ?><!doctype html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>AndrozonTV Log</title><style>body{margin:0;background:#11161b;color:#eef3f6;font:18px Arial,sans-serif;display:grid;min-height:100vh;place-items:center}.box{max-width:680px;padding:40px;text-align:center;background:#1d252c;border-radius:18px}a{display:inline-block;padding:16px 26px;background:#18a76b;color:#fff;border-radius:10px;text-decoration:none;font-weight:bold}p{color:#aebbc4;line-height:1.5}</style></head><body><div class="box"><h1>AndrozonTV — журнал</h1><p>Файл временный и будет автоматически удалён через 24 часа.</p><a href="<?= $url ?>">Скачать журнал TXT</a></div></body></html>
+<title>AndrozonTV Log</title><style>body{margin:0;background:#11161b;color:#eef3f6;font:18px Arial,sans-serif;display:grid;min-height:100vh;place-items:center}.box{max-width:680px;padding:40px;text-align:center;background:#1d252c;border-radius:18px}a{display:inline-block;padding:16px 26px;background:#18a76b;color:#fff;border-radius:10px;text-decoration:none;font-weight:bold}p{color:#aebbc4;line-height:1.5}</style></head><body><div class="box"><h1>AndrozonTV — журнал</h1><p>Файл временный и будет автоматически удалён через 1 час.</p><a href="<?= $url ?>">Скачать журнал TXT</a></div></body></html>

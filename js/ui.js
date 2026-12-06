@@ -531,7 +531,6 @@ var UI = (function () {
         qs('#journal-share').classList.add('hidden');
         paintJournal();
         qs('#ov-journal').classList.remove('hidden');
-        shareJournal(false);
     }
 
     function closeJournal() {

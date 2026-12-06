@@ -121,9 +121,20 @@ var U = (function () {
     /* Диагностический журнал: небольшой кольцевой буфер сохраняется между
        перезапусками, но никогда не записывает пароли, ключи и query-значения. */
     var JOURNAL_KEY = 'androzontv.journal';
+    var JOURNAL_MS = 5 * 60 * 1000;
+    var JOURNAL_MAX = 500;
     var journal = [];
     try { journal = JSON.parse(localStorage.getItem(JOURNAL_KEY) || '[]') || []; } catch (e) { journal = []; }
     if (!(journal instanceof Array)) journal = [];
+
+    function pruneJournal(now) {
+        var cutoff = (now || Date.now()) - JOURNAL_MS;
+        var first = 0;
+        while (first < journal.length && (!journal[first] || Number(journal[first].t || 0) < cutoff)) first++;
+        if (first) journal.splice(0, first);
+        if (journal.length > JOURNAL_MAX) journal.splice(0, journal.length - JOURNAL_MAX);
+    }
+    pruneJournal(Date.now());
 
     function safeUrl(url) {
         var s = String(url || '');
@@ -142,12 +153,15 @@ var U = (function () {
         var row = { t: Date.now(), l: String(level || 'I').charAt(0).toUpperCase(),
             s: String(scope || 'app').substring(0, 18), m: String(message || '').substring(0, 500) };
         journal.push(row);
-        if (journal.length > 250) journal.splice(0, journal.length - 250);
+        pruneJournal(row.t);
         try { localStorage.setItem(JOURNAL_KEY, JSON.stringify(journal)); } catch (e) {}
         return row;
     }
 
-    function journalRows() { return journal.slice(0); }
+    function journalRows() {
+        pruneJournal(Date.now());
+        return journal.slice(0);
+    }
     function clearJournal() {
         journal = [];
         try { localStorage.removeItem(JOURNAL_KEY); } catch (e) {}
