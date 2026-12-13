@@ -262,19 +262,42 @@
     <div class="reminder-text" id="reminder-text"></div>
   </div>
 
+  <div id="ov-journal" class="overlay hidden">
+    <div class="journal-panel">
+      <div class="journal-head">
+        <div>
+          <div class="journal-title">LOG JOURNAL</div>
+          <div class="journal-meta" id="journal-meta"></div>
+        </div>
+        <div class="journal-close">BACK / OK — CLOSE</div>
+      </div>
+      <div class="journal-body">
+        <pre id="journal-text" class="journal-text"></pre>
+        <div id="journal-share" class="journal-share hidden">
+          <img id="journal-qr" class="journal-qr" alt="Log download QR">
+          <div class="journal-share-title">DOWNLOAD TXT</div>
+          <div id="journal-url" class="journal-url"></div>
+          <div class="journal-expire">Available for 1 hour</div>
+        </div>
+      </div>
+      <div class="journal-help">GREEN — CREATE QR / REFRESH &nbsp;&nbsp; RED — CLEAR</div>
+    </div>
+  </div>
+
   <div id="toast" class="toast hidden"></div>
 </div>
 
 <script src="$WEBAPIS/webapis/webapis.js"></script>
-<script src="../js/pako.js?v=1.5.22"></script>
-<script src="../js/config.js?v=1.5.22"></script>
-<script src="../js/i18n.js?v=1.5.22"></script>
-<script src="../js/util.js?v=1.5.22"></script>
-<script src="mock.js?v=1.5.22"></script>
-<script src="../js/api.js?v=1.5.22"></script>
-<script src="../js/epg.js?v=1.5.22"></script>
-<script src="../js/player.js?v=1.5.22"></script>
-<script src="../js/ui.js?v=1.5.22"></script>
-<script src="../js/app.js?v=1.5.22"></script>
+<script src="../js/pako.js?v=1.5.23"></script>
+<script src="../js/qrcode.js?v=1.5.23"></script>
+<script src="../js/config.js?v=1.5.23"></script>
+<script src="../js/i18n.js?v=1.5.23"></script>
+<script src="../js/util.js?v=1.5.23"></script>
+<script src="mock.js?v=1.5.23"></script>
+<script src="../js/api.js?v=1.5.23"></script>
+<script src="../js/epg.js?v=1.5.23"></script>
+<script src="../js/player.js?v=1.5.23"></script>
+<script src="../js/ui.js?v=1.5.23"></script>
+<script src="../js/app.js?v=1.5.23"></script>
 </body>
 </html>

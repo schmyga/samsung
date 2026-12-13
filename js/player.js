@@ -179,6 +179,8 @@ var Player = (function () {
     }
 
     function finish() {
+        if (window.U && window.U.log) window.U.log('I', 'player', 'completed · pos=' +
+            Math.round((st.position || 0) / 1000) + 's · dur=' + Math.round((st.duration || 0) / 1000) + 's');
         var cb = st.onEnd;
         /* на конце плейлиста последнее событие времени может отставать на
            пару секунд; далеко за позицию не уходим, иначе склейка перескочит */
@@ -192,6 +194,8 @@ var Player = (function () {
     }
 
     function fail(msg) {
+        if (window.U && window.U.log) window.U.log('E', 'player', String(msg || 'playback failed') +
+            ' · pos=' + Math.round((st.position || 0) / 1000) + 's · dur=' + Math.round((st.duration || 0) / 1000) + 's');
         var cb = st.onError;
         hardStop();
         if (typeof cb === 'function') cb(msg);

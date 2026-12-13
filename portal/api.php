@@ -24,8 +24,9 @@ if ($mac === '' && $devId === '') {
     json_out(array('ok' => false, 'error' => 'bad_mac'), 400);
 }
 
-$dev = $mac !== '' ? device_find($mac) : null;
-if (!$dev && $devId !== '') $dev = device_find($devId);
+/* MAC и стабильный ID могут исторически оказаться двумя карточками.
+   Резолвер объединит их, чтобы активация и плейлисты всегда были едины. */
+$dev = device_resolve($mac, $devId);
 if (!$dev) {
     json_out(array('ok' => false, 'error' => 'not_found', 'update' => update_info()));
 }
