@@ -1816,18 +1816,20 @@ var App = (function () {
                     }
                     if (!missing.length) return nextChunk();
                     if (xmltvUrlFor(missing[0])) {
-                        return epgFor(missing[0]).catch(function () { return []; }).then(function (fl) {
-                            if (typeof onChannel === 'function') onChannel(missing[0], fl);
-                            var rest = [];
-                            for (var r = 1; r < missing.length; r++) {
-                                (function (ch) {
-                                    rest.push(epgFor(ch).then(function (el) {
-                                        if (typeof onChannel === 'function') onChannel(ch, el);
-                                    }, function () {}));
-                                })(missing[r]);
-                            }
-                            return Promise.all(rest).then(nextChunk);
-                        });
+                        /* Старый Tizen 3.0 падает по памяти, если одновременно
+                           отправить 30–50 POST к EPG-прокси. Общий XMLTV всё
+                           равно кэшируется после первого запроса: fallback
+                           выполняем последовательно и только для видимых строк. */
+                        var fi = 0;
+                        var fcap = Math.min(missing.length, 15);
+                        function nextFallback() {
+                            if (fi >= fcap) return nextChunk();
+                            var fch = missing[fi++];
+                            return epgFor(fch).then(function (el) {
+                                if (typeof onChannel === 'function') onChannel(fch, el);
+                            }, function () {}).then(nextFallback, nextFallback);
+                        }
+                        return nextFallback();
                     }
                     /* поштучный fallback только для первых видимых строк, чтобы не спамить */
                     var mi = 0;
@@ -2654,10 +2656,16 @@ var App = (function () {
             }
             state.catchupCtx.varIdx = vars.indexOf(url);
             if (U.log) U.log('I', 'archive', 'variant=' + state.catchupCtx.varIdx + ' selected');
+            /* После предварительной проверки выбран только один URL. Если
+               AVPlay потеряет его позже, обязательно возвращаемся в эфир,
+               иначе экран остаётся в архивном режиме без активного потока. */
             playVariants([url], {
                 live: false,
                 onEnd: continueCatchup,
-                onFail: function () { if (U.log) U.log('E', 'archive', 'selected stream failed'); }
+                onFail: function () {
+                    if (U.log) U.log('E', 'archive', 'selected stream failed');
+                    catchupBackLive(channel, state.catchupCtx, 'selected stream failure');
+                }
             });
         });
     }
