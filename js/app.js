@@ -1417,6 +1417,18 @@ var App = (function () {
         return base ? base + '/epg.php' : '';
     }
 
+    /* Единая очередь для ВСЕХ запросов к EPG-прокси. Одной последовательности
+       внутри prefetch недостаточно: UI может одновременно вызвать epgFor для
+       десятков строк, и каждая создаст свой POST. Tizen 3.0 от такого шторма
+       завершает WebApp по памяти. */
+    var epgProxyQueue = Promise.resolve();
+    function epgProxyLoad(url, opts) {
+        var run = function () { return EPG.load(url, opts); };
+        var job = epgProxyQueue.then(run, run);
+        epgProxyQueue = job.then(function () {}, function () {});
+        return job;
+    }
+
     /* id каналов для серверного фильтра: потоковые номера и tvg-id/EPG-id.
        Ограничение выше числа каналов (699×2), иначе хвост списка остаётся
        без программы. */
@@ -1563,7 +1575,7 @@ var App = (function () {
                 /* Запрашиваем у портала конкретный канал (а не все 700 каналов
                    разом!): это занимает ~2 КБ и никогда не затыкается по размеру,
                    лимиту POST или таймауту. А массовую страницу грузит prefetchEpgBatch. */
-                return EPG.load(proxy, {
+                return epgProxyLoad(proxy, {
                     key: 'proxy-ch|' + key,
                     nocache: true,
                     method: 'POST',
@@ -1650,7 +1662,7 @@ var App = (function () {
             if (!addr || !(addr.mac || addr.id)) {
                 return epgFor(ch).then(function (light) { return { list: light, deep: false }; });
             }
-            return EPG.load(proxy, {
+            return epgProxyLoad(proxy, {
                 /* ключ только для склейки одновременных запросов одного канала:
                    кэш уровня EPG здесь нельзя — иначе карта первого канала
                    подставляется всем остальным и архив «работает» через один */
@@ -1743,7 +1755,7 @@ var App = (function () {
                запрошенную пачку из 50 каналов (ответ крошечный, ~15–30 КБ). Если
                передать want, клиентский фильтр отбросит передачи каналов, которые
                на сервере сопоставились по транслиту/алиасу display-name или без шапки. */
-            return EPG.load(proxy, {
+            return epgProxyLoad(proxy, {
                 key: bkey,
                 method: 'POST',
                 timeout: 45000,
