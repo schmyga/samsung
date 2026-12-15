@@ -667,6 +667,12 @@ function providers_default()
             'vod' => 'https://app.media24.cc/json/c',
             'epg' => '',
         ),
+        'sharavoz_pro' => array(
+            'name' => 'Sharavoz Pro',
+            'live' => 'https://links-s-pro.cc/{key}/siptvepg.m3u8',
+            'vod' => 'https://app.media24.cc/json/c',
+            'epg' => '',
+        ),
     );
 }
 
@@ -678,7 +684,9 @@ function providers_load()
     foreach ($saved as $id => $row) {
         $id = preg_replace('/[^a-z0-9_-]/i', '', (string)$id);
         /* в списке только провайдеры из providers_default(): убранные
-           провайдеры (например, Edem) не должны возвращаться из settings */
+           провайдеры (например, Edem) не должны возвращаться из settings.
+           Sharavoz и Sharavoz Pro — отдельные профили: поле шаблона содержит
+           ровно один URL, список через запятую здесь намеренно не разбирается. */
         if ($id === '' || !is_array($row) || !isset($out[$id])) continue;
         $base = isset($out[$id]) ? $out[$id] : array('name' => ucfirst($id), 'live' => '', 'vod' => '', 'epg' => '');
         /* пустые поля не отключают провайдера: остаётся шаблон по умолчанию */
