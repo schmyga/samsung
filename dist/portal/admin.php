@@ -53,6 +53,15 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     } elseif (is_admin()) {
         if (!csrf_ok()) {
             $err = 'Сессия устарела. Обновите страницу.';
+        } elseif ($action === 'setup_telegram_webhook') {
+            $schemeNow = (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off') ? 'https' : 'http';
+            $hostNow = (string)($_SERVER['HTTP_HOST'] ?? '');
+            $dirNow = str_replace('\\', '/', dirname((string)($_SERVER['SCRIPT_NAME'] ?? '/')));
+            if ($dirNow === '/' || $dirNow === '.') $dirNow = '';
+            $ok = $hostNow !== '' && telegram_setup_webhook($schemeNow . '://' . $hostNow . $dirNow);
+            flash_set($ok ? 'Telegram webhook установлен. Бот готов принимать решения по активации.' :
+                'Не удалось установить webhook. Проверьте data/telegram.php, HTTPS и доступ сервера к api.telegram.org.');
+            redirect('admin.php#telegram');
         } elseif ($action === 'save_device') {
             $mac = norm_mac($_POST['mac'] ?? '');
             $kind = (($_POST['kind'] ?? 'xtream') === 'm3u') ? 'm3u' : 'xtream';
@@ -548,6 +557,7 @@ $settingsAll = settings_load();
 $epgUrl = trim((string)($settingsAll['epg_url'] ?? ''));
 $posterBase = trim((string)($settingsAll['poster_base'] ?? ''));
 $providers = providers_load();
+$telegramCfg = telegram_config();
 ?><!DOCTYPE html>
 <html lang="ru">
 <head>
@@ -812,6 +822,24 @@ details > summary::-webkit-details-marker { display: none; }
             <?php endif; ?>
         </section>
 
+    <section class="card settings" id="telegram">
+        <h2>Активация через Telegram</h2>
+        <div class="body">
+            <p class="hintline">Клиент отправляет MAC/ID и контакт. Бот присылает вам запрос с кнопками «Активировать» и «Отклонить», а результат автоматически появляется у клиента.</p>
+            <p class="hintline" style="margin-top:10px;">Конфигурация: <code>data/telegram.php</code>. Токен в админке и GitHub не хранится.</p>
+            <div style="margin-top:14px;">
+                <span class="<?= !empty($telegramCfg['bot_token']) ? 'act-g' : 'act-r' ?>">Bot token: <?= !empty($telegramCfg['bot_token']) ? 'задан' : 'не задан' ?></span><br>
+                <span class="<?= !empty($telegramCfg['chat_id']) ? 'act-g' : 'act-r' ?>">Chat ID: <?= !empty($telegramCfg['chat_id']) ? 'задан' : 'не задан' ?></span><br>
+                <span class="<?= !empty($telegramCfg['webhook_secret']) ? 'act-g' : 'act-r' ?>">Webhook secret: <?= !empty($telegramCfg['webhook_secret']) ? 'задан' : 'не задан' ?></span>
+            </div>
+            <form method="post" action="admin.php">
+                <input type="hidden" name="csrf" value="<?= e($csrf) ?>">
+                <input type="hidden" name="action" value="setup_telegram_webhook">
+                <button class="btn-main" type="submit">Установить / обновить Telegram webhook</button>
+            </form>
+        </div>
+    </section>
+
     <details class="card settings" id="settings" <?= $err !== '' && ($action === 'password' || $action === 'save_settings' || $action === 'save_update') ? 'open' : '' ?>>
         <summary><h2>Настройки</h2></summary>
         <div class="body">
@@ -821,7 +849,7 @@ details > summary::-webkit-details-marker { display: none; }
                 <input type="hidden" name="epg_form" value="1">
                 <label for="epg_url">Ссылка на EPG (XMLTV)</label>
                 <input id="epg_url" name="epg_url" value="<?= e($epgUrl) ?>" placeholder="https://provider.example/epg.xml.gz">
-                <div class="hintline">Один адрес для всех телевизоров. Приложение его не видит: программа приходит через <code>epg.php</code>, копится в <code>data/epg.db</code> на 14 дней назад и 3 дня вперёд. Пустое поле — удалить ссылку.</div>
+                <div class="hintline">Общий адрес для всех собственных плейлистов и остальных источников. Sharavoz использует отдельный EPG из своей настройки ниже. Приложение адрес не видит: программа приходит через <code>epg.php</code> и копится в <code>data/epg.db</code>.</div>
                 <button class="btn-main" type="submit">Сохранить EPG</button>
             </form>
 
@@ -840,7 +868,7 @@ details > summary::-webkit-details-marker { display: none; }
                 <input type="hidden" name="action" value="save_settings">
                 <input type="hidden" name="providers_form" value="1">
                 <h3 style="font-size:16px;margin-bottom:6px;">Провайдеры на странице клиента</h3>
-                <div class="hintline">Клиент выбирает провайдера и вводит свой ключ. В шаблонах <code>{key}</code> заменяется ключом, <code>{mac}</code> — MAC без двоеточий. Если у видеотеки отдельный ключ, пишите в её шаблоне <code>{vodkey}</code> (например, <code>portal::[key:{vodkey}]http://host/api/v1/</code>) — у клиента появится второе поле «Ключ видеотеки». Пустой ТВ-шаблон — провайдер не предлагается к подключению. EPG провайдера работает, если выше не задан общий адрес.</div>
+                <div class="hintline">Клиент выбирает провайдера и вводит свой ключ. В шаблонах <code>{key}</code> заменяется ключом, <code>{mac}</code> — MAC без двоеточий. Если у видеотеки отдельный ключ, пишите в её шаблоне <code>{vodkey}</code>. Пустой ТВ-шаблон — провайдер не предлагается к подключению. EPG Sharavoz всегда берётся отсюда отдельно и не смешивается с общим EPG.</div>
                 <?php foreach ($providers as $pid => $prow): ?>
                     <div style="margin-top:22px;padding-top:16px;border-top:1px solid #33363a;">
                         <input type="hidden" name="prov_id[]" value="<?= e($pid) ?>">
