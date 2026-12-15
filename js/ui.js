@@ -2988,8 +2988,9 @@ var UI = (function () {
         }
         var d = info.duration || 0;
         var p = info.position || 0;
-        qs('#p-elapsed').style.width = d > 0 ? (p / d * 100).toFixed(2) + '%' : '0%';
-        qs('#p-time-cur').textContent = U.fmtTime(p);
+        var pctVod = d > 0 ? Math.max(0, Math.min(100, p / d * 100)) : 0;
+        qs('#p-elapsed').style.width = pctVod.toFixed(2) + '%';
+        qs('#p-time-cur').textContent = U.fmtTime(Math.max(0, Math.min(d || p, p)));
         qs('#p-time-total').textContent = d > 0 ? U.fmtTime(d) : '';
         updateOsdLeft();
     }

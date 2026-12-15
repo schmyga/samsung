@@ -2525,6 +2525,17 @@ var App = (function () {
         var ctx = state.catchupCtx;
         if (!isCatchupPlaying()) return null;
         var prog = ctx.prog;
+        /* Пока пользователь быстро нажимает перемотку, старый поток ещё играет
+           до окончания debounce (550 мс). Его onTick раньше перерисовывал полосу
+           старой позицией, из-за чего она прыгала назад-вперёд. В этот короткий
+           период показываем уже выбранную целевую позицию. */
+        if (ctx.pendingAbs !== undefined && ctx.pendingAbs !== null) {
+            return {
+                position: Math.max(0, Math.min(prog.stop - prog.start, ctx.pendingAbs - prog.start)),
+                duration: Math.max(0, prog.stop - prog.start),
+                nativeSeekable: false
+            };
+        }
         var startAbs = ctx.startAbs || prog.start;
         var relPos = catchupStreamPosition(ctx);
         var nativeDur = window.Player.duration ? (window.Player.duration() || 0) : 0;
