@@ -64,6 +64,54 @@ var API = (function () {
         return (m && m[1].replace(/^\s+|\s+$/g, '')) || s;
     }
 
+    /* Неблокирующая обработка длинных списков: чанки по ~10 мс не дают
+       телевизору «замерзать» на каталоге из 10–30 тысяч позиций. */
+    function mapChunked(list, stepFn) {
+        return new Promise(function (resolve) {
+            var out = [];
+            var i = 0;
+            var len = (list && list.length) || 0;
+            function step() {
+                var deadline = Date.now() + 10;
+                while (i < len) {
+                    var res = stepFn(list[i], i);
+                    i++;
+                    if (res) out.push(res);
+                    if (i < len && (i & 127) === 0 && Date.now() >= deadline) {
+                        setTimeout(step, 4);
+                        return;
+                    }
+                }
+                resolve(out);
+            }
+            if (len <= 300) {
+                for (i = 0; i < len; i++) {
+                    var r = stepFn(list[i], i);
+                    if (r) out.push(r);
+                }
+                resolve(out);
+            } else {
+                setTimeout(step, 0);
+            }
+        });
+    }
+
+    /* Повтор сетевого запроса при временном сбое или перегрузке сервера */
+    function requestRetry(fn, retries, baseDelay) {
+        var attempt = 0;
+        var max = retries || 2;
+        function run() {
+            return fn().catch(function (err) {
+                if (attempt >= max) throw err;
+                attempt++;
+                return new Promise(function (resolve) {
+                    setTimeout(resolve, (baseDelay || 1200) * attempt);
+                }).then(run);
+            });
+        }
+        return run();
+    }
+
     /* ======================= Xtream ======================= */
 
     function Xtream(p) {
@@ -74,15 +122,16 @@ var API = (function () {
         this.media24 = isMedia24(p) ? m24Create(media24Config(p)) : null;
     }
 
-    Xtream.prototype.api = function (action, extra) {
+    Xtream.prototype.api = function (action, extra, customTimeout) {
         /* каталог видеотеки — мимо кэша: новые фильмы должны появляться
            сразу, а не через сутки */
+        var isVodList = /^get_(vod_streams|series)$/i.test(action || '');
         var bust = /^get_(vod|series)/i.test(action || '') ? '&_=' + Date.now() : '';
         var url = this.host + '/player_api.php?' + this.auth +
             (action ? '&action=' + action : '') + (extra || '') + bust;
-        var opts = { type: 'json', timeout: 30000 };
+        var opts = { type: 'json', timeout: customTimeout || (isVodList ? 45000 : 30000) };
         if (bust) opts.headers = { 'Cache-Control': 'no-cache' };
-        return U.request(url, opts);
+        return requestRetry(function () { return U.request(url, opts); }, 2, 1200);
     };
 
     Xtream.prototype.loadLive = function () {
@@ -91,13 +140,11 @@ var API = (function () {
         return Promise.all([catsP, self.api('get_live_streams')]).then(function (res) {
             var streams = res[1];
             if (!streams || !streams.length) throw new Error(U.tr('err.noChannels'));
-            var channels = [];
-            for (var i = 0; i < streams.length; i++) {
-                var s = streams[i];
-                if (!s) continue;
+            return mapChunked(streams, function (s, i) {
+                if (!s) return null;
                 var arch = parseInt(s.tv_archive, 10) === 1
                     ? (parseInt(s.tv_archive_duration, 10) || 7) : 0;
-                channels.push({
+                return {
                     id: String(s.stream_id),
                     name: s.name || U.tr('cat.channel'),
                     icon: String(s.stream_icon || '').trim(),
@@ -106,13 +153,14 @@ var API = (function () {
                     archive: arch,
                     epgId: s.epg_channel_id || '',
                     kind: 'live'
+                };
+            }).then(function (channels) {
+                channels.sort(function (a, b) {
+                    if (a.num !== b.num) return a.num - b.num;
+                    return byName(a, b);
                 });
-            }
-            channels.sort(function (a, b) {
-                if (a.num !== b.num) return a.num - b.num;
-                return byName(a, b);
+                return { cats: normCats(res[0]), items: channels, epgUrl: '' };
             });
-            return { cats: normCats(res[0]), items: channels, epgUrl: '' };
         });
     };
 
@@ -122,11 +170,9 @@ var API = (function () {
         var catsP = self.api('get_vod_categories').catch(function () { return []; });
         return Promise.all([catsP, self.api('get_vod_streams')]).then(function (res) {
             var list = res[1] || [];
-            var items = [];
-            for (var i = 0; i < list.length; i++) {
-                var s = list[i];
-                if (!s) continue;
-                items.push({
+            return mapChunked(list, function (s) {
+                if (!s) return null;
+                return {
                     id: String(s.stream_id),
                     name: s.name || U.tr('cat.untitled'),
                     original: s.original_name || '',
@@ -139,11 +185,12 @@ var API = (function () {
                     genre: s.genre || '',
                     quality: s.quality || '',
                     added: m24Time(s, ['added', 'last_modified', 'created', 'create_date',
-                'published', 'published_at', 'ts', 'timestamp']),
+                        'published', 'published_at', 'ts', 'timestamp']),
                     kind: 'movie'
-                });
-            }
-            return { cats: normCats(res[0]), items: items };
+                };
+            }).then(function (items) {
+                return { cats: normCats(res[0]), items: items };
+            });
         });
     };
 
@@ -153,11 +200,9 @@ var API = (function () {
         var catsP = self.api('get_series_categories').catch(function () { return []; });
         return Promise.all([catsP, self.api('get_series')]).then(function (res) {
             var list = res[1] || [];
-            var items = [];
-            for (var i = 0; i < list.length; i++) {
-                var s = list[i];
-                if (!s) continue;
-                items.push({
+            return mapChunked(list, function (s) {
+                if (!s) return null;
+                return {
                     id: String(s.series_id),
                     name: s.name || U.tr('cat.untitled'),
                     original: s.original_name || '',
@@ -170,11 +215,12 @@ var API = (function () {
                     genre: s.genre || '',
                     quality: s.quality || '',
                     added: m24Time(s, ['last_modified', 'added', 'created', 'create_date',
-                'published', 'published_at', 'ts', 'timestamp']),
+                        'published', 'published_at', 'ts', 'timestamp']),
                     kind: 'series'
-                });
-            }
-            return { cats: normCats(res[0]), items: items };
+                };
+            }).then(function (items) {
+                return { cats: normCats(res[0]), items: items };
+            });
         });
     };
 
@@ -457,10 +503,63 @@ var API = (function () {
     }
 
     /* Живой плейлист провайдера часто без url-tvg, а в соседнем vod.m3u8
-       (та же папка) EPG-ссылка указана. Забираем только шапку списка. */
+       или в стандартных XMLTV-адресах на том же домене EPG-ссылка есть. */
     function siblingVodUrl(url) {
         return String(url || '').replace(/([^\/?#]+)(\?[^#]*)?(#.*)?$/, 'vod.m3u8$2');
     }
+
+    M3U.prototype.discoverEpg = function (listUrl) {
+        var url = siblingVodUrl(listUrl);
+        var originMatch = /^(https?:\/\/[^\/?#]+)/i.exec(String(listUrl || ''));
+        var origin = originMatch ? originMatch[1] : '';
+        var p = (!url || url === listUrl)
+            ? Promise.resolve('')
+            : U.request(url, { type: 'text', timeout: 8000 }).then(function (text) {
+                return epgUrlFromText(text);
+            }, function () { return ''; });
+        return p.then(function (found) {
+            if (found || !origin) return found || '';
+            /* у части провайдеров (uplist/mylistbest и др.) гид лежит в корне домена как xmltv.xml.gz */
+            var candidates = [origin + '/xmltv.xml.gz', origin + '/epg.xml.gz'];
+            var idx = 0;
+            function probeNext() {
+                if (idx >= candidates.length) return Promise.resolve('');
+                var cand = candidates[idx++];
+                return new Promise(function (resolve) {
+                    var xhr = new XMLHttpRequest();
+                    var done = false;
+                    function finish(ok) {
+                        if (done) return;
+                        done = true;
+                        resolve(ok ? cand : '');
+                    }
+                    try { xhr.open('GET', cand, true); } catch (e) { finish(false); return; }
+                    try { xhr.setRequestHeader('Range', 'bytes=0-15'); } catch (e2) {}
+                    xhr.responseType = 'arraybuffer';
+                    xhr.timeout = 5000;
+                    xhr.onreadystatechange = function () {
+                        if (xhr.readyState === 2 && xhr.status && xhr.status !== 200 && xhr.status !== 206) {
+                            try { xhr.abort(); } catch (e3) {}
+                            finish(false);
+                        }
+                    };
+                    xhr.onload = function () {
+                        if (xhr.status === 200 || xhr.status === 206) {
+                            var b = xhr.response ? new Uint8Array(xhr.response) : null;
+                            var isGzOrXml = b && b.length >= 2 &&
+                                ((b[0] === 0x1f && b[1] === 0x8b) || b[0] === 0x3c);
+                            finish(!!isGzOrXml);
+                        } else finish(false);
+                    };
+                    xhr.onerror = xhr.ontimeout = xhr.onabort = function () { finish(false); };
+                    try { xhr.send(); } catch (e4) { finish(false); }
+                }).then(function (hit) {
+                    return hit ? hit : probeNext();
+                });
+            }
+            return probeNext();
+        });
+    };
 
     function parseM3U(text, asVod, base) {
         var lines = String(text || '').replace(/^\uFEFF/, '').split(/\r?\n/);
@@ -584,14 +683,6 @@ var API = (function () {
         });
     };
 
-    M3U.prototype.discoverEpg = function (listUrl) {
-        var url = siblingVodUrl(listUrl);
-        if (!url || url === listUrl) return Promise.resolve('');
-        return U.request(url, { type: 'text', timeout: 8000 }).then(function (text) {
-            return epgUrlFromText(text);
-        }, function () { return ''; });
-    };
-
     M3U.prototype.loadList = function (list, timeout) {
         var p = U.request(list.url, { type: 'text', timeout: timeout || 30000 }).then(function (text) {
             var parsed = parseM3U(text, false, list.url);
@@ -627,11 +718,17 @@ var API = (function () {
         var self = this;
         if (self.vodP) return self.vodP;
         if (!self.p.vodUrl) return Promise.resolve(null);
-        var vodUrl = self.vodRequestUrl();
-        vodUrl += (vodUrl.indexOf('?') >= 0 ? '&' : '?') + '_=' + Date.now();
-        self.vodP = U.request(vodUrl, self.vodOptions()).then(function (text) {
-            return groupVod(parseM3U(text, true, vodUrl).items);
-        }, function (e) {
+        self.vodP = requestRetry(function () {
+            var vodUrl = self.vodRequestUrl();
+            vodUrl += (vodUrl.indexOf('?') >= 0 ? '&' : '?') + '_=' + Date.now();
+            return U.request(vodUrl, self.vodOptions()).then(function (text) {
+                return new Promise(function (resolve) {
+                    setTimeout(function () {
+                        resolve(groupVod(parseM3U(text, true, vodUrl).items));
+                    }, 0);
+                });
+            });
+        }, 2, 1500).catch(function (e) {
             self.vodP = null;
             throw e;
         });
@@ -694,12 +791,17 @@ var API = (function () {
         return Promise.resolve({ items: [], total: 0 });
     };
 
+    M3U.prototype.loadAll = function (tab) {
+        if (this.media24 && this.media24.loadAll) return this.media24.loadAll(tab);
+        return Promise.reject(new Error('no loadAll'));
+    };
+
     M3U.prototype.streamUrl = function (item) {
         return item.url || '';
     };
 
-    /* У M3U-плейлистов программа часто лежит рядом: get.php -> xmltv.php
-       с теми же логином и паролем. */
+    /* M3U-плейлисты вида /playlists/uplist/.../playlist.m3u8 или get.php:
+       программа часто лежит рядом (xmltv.php или epg.xml.gz). */
     M3U.prototype.xmltvUrl = function () {
         if (this.p && this.p.epgUrl) return this.p.epgUrl;
         for (var i = 0; i < this.lists.length; i++) {
@@ -725,24 +827,52 @@ var API = (function () {
         var durMin = Math.max(1, Math.round(durSec / 60));
         var sUnix = Math.floor(prog.start / 1000);
         var eUnix = Math.floor(prog.stop / 1000);
-        var src = channel.catchupSource;
+        var src = String(channel.catchupSource || '').replace(/&amp;/gi, '&');
+        var baseUrl = String(channel.url || '');
+        var q = baseUrl.indexOf('?') >= 0 ? '&' : '?';
+        var noQuery = baseUrl.split('?')[0];
+        var queryTail = baseUrl.indexOf('?') >= 0 ? baseUrl.substring(baseUrl.indexOf('?')) : '';
+        var nowUnix = Math.floor(Date.now() / 1000);
 
         if (src) {
-            out.push(applyTemplate(src.indexOf('http') === 0 ? src : channel.url + src, channel, prog, this));
+            var templated = applyTemplate(src, channel, prog, this);
+            /* catchup-source бывает полным URL, query-добавкой (?utc=…),
+               абсолютным путём (/archive/…) или относительным путём. */
+            if (/^https?:\/\//i.test(templated)) out.push(templated);
+            else if (templated.charAt(0) === '?' || templated.charAt(0) === '&') {
+                out.push(baseUrl + (templated.charAt(0) === '?' && baseUrl.indexOf('?') >= 0
+                    ? '&' + templated.substring(1) : templated));
+            } else {
+                out.push(absoluteUrl(templated, baseUrl));
+            }
         }
         var scheme = String(channel.catchup || '').toLowerCase();
-        var q = channel.url.indexOf('?') >= 0 ? '&' : '?';
 
-        if (scheme === 'flussonic' || scheme === 'fs') {
-            out.push(channel.url + '/timeshift/' + U.flussonicDate(prog.start) + '/' + durSec);
+        /* Flussonic / Nimble / uplist (mylistbest и аналоги): архив часто отдаётся
+           путями index-<utc>-<dur>.m3u8, archive-<utc>-<dur>.m3u8 или timeshift_abs-<utc>.m3u8 */
+        var fluIndex = noQuery.replace(/\/(?:index|mono|playlist|video)\.m3u8$/i,
+            '/index-' + sUnix + '-' + durSec + '.m3u8') + queryTail;
+        var fluArch = noQuery.replace(/\/(?:index|mono|playlist|video)\.m3u8$/i,
+            '/archive-' + sUnix + '-' + durSec + '.m3u8') + queryTail;
+
+        if (scheme === 'flussonic' || scheme === 'fs' || scheme === 'flussonic-hls') {
+            if (fluIndex !== baseUrl) out.push(fluIndex);
+            if (fluArch !== baseUrl) out.push(fluArch);
+            out.push(baseUrl + '/timeshift/' + U.flussonicDate(prog.start) + '/' + durSec);
         }
-        /* utc/lutc — схема Xtream-совместимых серверов: отдают VOD-плейлист архива.
-           Остальные варианты оставляем как запасные; перед показом клиент
-           проверяет, что ответ действительно архивный, а не прямой эфир. */
-        out.push(channel.url + q + 'utc=' + sUnix + '&lutc=' + eUnix);
-        out.push(channel.url + q + 'start=' + U.xcDate(prog.start) + '&end=' + U.xcDate(prog.stop));
-        out.push(channel.url + q + 'start=' + sUnix + '&end=' + eUnix);
-        out.push(channel.url + q + 'duration=' + durMin + '&timestamp=' + sUnix);
+        /* utc/lutc — схема Xtream/Flussonic/mylistbest. У одних серверов lutc —
+           текущее серверное время, у других конец запрошенного окна; поддерживаем
+           обе формы, причём распространённую uplist/mylistbest ставим первой. */
+        out.push(baseUrl + q + 'utc=' + sUnix + '&lutc=' + nowUnix);
+        out.push(baseUrl + q + 'utc=' + sUnix + '&lutc=' + eUnix);
+        if (fluIndex !== baseUrl) out.push(fluIndex);
+        if (fluArch !== baseUrl) out.push(fluArch);
+        out.push(baseUrl + q + 'start=' + U.xcDate(prog.start) + '&end=' + U.xcDate(prog.stop));
+        out.push(baseUrl + q + 'start=' + sUnix + '&end=' + eUnix);
+        out.push(baseUrl + q + 'duration=' + durMin + '&timestamp=' + sUnix);
+        if (this.p && this.p.catchupTemplate) {
+            out.push(applyTemplate(this.p.catchupTemplate, channel, prog, this));
+        }
         return unique(out);
     };
 
@@ -831,6 +961,7 @@ var API = (function () {
     }
 
     Media24.prototype.post = function (body) {
+        var self = this;
         if (!this.cfg.key) return Promise.reject(new Error(U.tr('err.vodKey')));
         var payload = { key: this.cfg.key };
         for (var k in body) {
@@ -838,13 +969,15 @@ var API = (function () {
         }
         /* метка времени не даёт кэшу отдавать старый каталог: иначе
            добавленные провайдером фильмы не видны сутками */
-        return U.request(this.cfg.url + '/?_=' + Date.now(), {
-            method: 'POST',
-            type: 'json',
-            timeout: 25000,
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(payload)
-        });
+        return requestRetry(function () {
+            return U.request(self.cfg.url + '/?_=' + Date.now(), {
+                method: 'POST',
+                type: 'json',
+                timeout: 30000,
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(payload)
+            });
+        }, 2, 1200);
     };
 
     Media24.prototype.loadRoot = function () {
@@ -855,13 +988,37 @@ var API = (function () {
                 throw new Error(U.tr('err.vodKey'));
             }
             var raw = (res && res.items) || [];
-            var run = m24Pool(3);
+            self.cats = [];
+            var run = m24Pool(2);
             var jobs = [];
             for (var i = 0; i < raw.length; i++) {
                 var c = raw[i];
                 if (!c || c.type !== 'category') continue;
                 var fid = m24CatFid(c);
                 if (!fid) continue;
+                /* если тип категории очевиден из названия («Сериалы» / «Фильмы»),
+                   не тратим лишний сетевой запрос на peek каждой из десятков категорий */
+                var title = String(c.title || '');
+                if (m24TitleSerial(title)) {
+                    self.cats.push({
+                        id: String(fid),
+                        name: title || U.tr('cat.untitled'),
+                        type: 'series',
+                        total: parseInt(c.count, 10) || 0,
+                        idx: i
+                    });
+                    continue;
+                }
+                if (/фильм|кино|мульт|док|концерт|film|movie|kino|doku|cartoon|anime|аниме/i.test(title)) {
+                    self.cats.push({
+                        id: String(fid),
+                        name: title || U.tr('cat.untitled'),
+                        type: 'movies',
+                        total: parseInt(c.count, 10) || 0,
+                        idx: i
+                    });
+                    continue;
+                }
                 jobs.push(run(function (cat, id, idx) {
                     return function () { return self.peek(cat, id, idx); };
                 }(c, fid, i)));
@@ -1258,18 +1415,23 @@ var API = (function () {
         this.catP = {};
     }
 
-    M24Json.prototype.api = function (action, extra) {
+    M24Json.prototype.api = function (action, extra, optsOverride) {
+        var self = this;
         if (!this.key) return Promise.reject(new Error(U.tr('err.vodKey')));
-        var url = this.base + '/player_api.php?username=' + enc(this.key) +
-            '&password=' + enc(this.key) +
-            (action ? '&action=' + action : '') + (extra || '') +
-            /* каталог просим мимо кэша: иначе новые фильмы не появляются */
-            '&_=' + Date.now();
-        return U.request(url, {
-            type: 'json',
-            timeout: 30000,
-            headers: { 'Cache-Control': 'no-cache' }
-        });
+        var timeout = (optsOverride && optsOverride.timeout) || 30000;
+        var retries = (optsOverride && optsOverride.retries !== undefined) ? optsOverride.retries : 2;
+        return requestRetry(function () {
+            var url = self.base + '/player_api.php?username=' + enc(self.key) +
+                '&password=' + enc(self.key) +
+                (action ? '&action=' + action : '') + (extra || '') +
+                /* каталог просим мимо кэша: иначе новые фильмы не появляются */
+                '&_=' + Date.now();
+            return U.request(url, {
+                type: 'json',
+                timeout: timeout,
+                headers: { 'Cache-Control': 'no-cache' }
+            });
+        }, retries, 1200);
     };
 
     M24Json.prototype.origin = function () {
@@ -1392,38 +1554,37 @@ var API = (function () {
     };
 
     M24Json.prototype.normList = function (tab, list, catId) {
-        var out = [];
-        list = list || [];
-        for (var i = 0; i < list.length; i++) {
-            var raw = list[i];
-            if (!raw) continue;
-            var it = tab === 'series' ? this.normSeries(raw, catId) : this.normMovie(raw, catId);
-            if (it) out.push(it);
-        }
-        return out;
+        var self = this;
+        return mapChunked(list || [], function (raw) {
+            if (!raw) return null;
+            return tab === 'series' ? self.normSeries(raw, catId) : self.normMovie(raw, catId);
+        });
     };
 
-    /* Весь каталог вкладки одним запросом: новые поступления появляются
-       сразу, а не после обхода десятков категорий. */
+    /* Весь каталог вкладки одним запросом в фоне: новые поступления появляются
+       целиком без обхода всех категорий, но выбор конкретной категории в UI
+       его не ждёт — грузит свою категорию напрямую за секунду. */
     M24Json.prototype.fetchAll = function (tab) {
         var self = this;
         self.allCache = self.allCache || {};
         self.allP = self.allP || {};
+        self.allBad = self.allBad || {};
         if (self.allCache[tab]) return Promise.resolve(self.allCache[tab]);
         if (self.allP[tab]) return self.allP[tab];
         var action = tab === 'series' ? 'get_series' : 'get_vod_streams';
-        self.allP[tab] = self.api(action).then(function (list) {
+        self.allP[tab] = self.api(action, '', { timeout: 60000, retries: 1 }).then(function (list) {
             if (!(list instanceof Array)) {
-                self.allBad = true;
+                self.allBad[tab] = true;
                 throw new Error('bad all list');
             }
-            var out = self.normList(tab, list, '');
-            self.allCache[tab] = out;
-            self.allP[tab] = null;
-            return out;
+            return self.normList(tab, list, '').then(function (out) {
+                self.allCache[tab] = out;
+                self.allP[tab] = null;
+                return out;
+            });
         }, function (e) {
             self.allP[tab] = null;
-            self.allBad = true;
+            self.allBad[tab] = true;
             throw e;
         });
         return self.allP[tab];
@@ -1431,10 +1592,12 @@ var API = (function () {
 
     M24Json.prototype.fetchCat = function (tab, catId) {
         var self = this;
+        self.allCache = self.allCache || {};
         var key = tab + '|' + catId;
         if (self.catCache[key]) return Promise.resolve(self.catCache[key]);
         if (self.catP[key]) return self.catP[key];
-        var filter = function (all) {
+
+        var filterFromAll = function (all) {
             var out = [];
             for (var i = 0; i < all.length; i++) {
                 var it = all[i];
@@ -1445,30 +1608,47 @@ var API = (function () {
             self.catP[key] = null;
             return out;
         };
-        var viaAll = self.allBad
-            ? Promise.reject(new Error('allBad'))
-            : self.fetchAll(tab);
-        self.catP[key] = viaAll.then(filter, function () {
-            /* сервер не отдаёт общий список — спрашиваем категорию отдельно */
-            var action = tab === 'series' ? 'get_series' : 'get_vod_streams';
-            return self.api(action, '&category_id=' + enc(catId)).then(function (list) {
-                list = list || [];
-                var own = [];
-                for (var i = 0; i < list.length; i++) {
-                    var raw = list[i];
-                    if (!raw) continue;
-                    /* часть серверов игнорирует category_id — фильтруем сами */
-                    if (raw.category_id !== undefined && raw.category_id !== null &&
-                        String(raw.category_id) !== String(catId)) continue;
-                    own.push(raw);
-                }
-                return self.normList(tab, own, catId);
+
+        /* Если полный каталог уже в памяти — фильтруем мгновенно без сети */
+        if (self.allCache[tab]) {
+            return Promise.resolve(filterFromAll(self.allCache[tab]));
+        }
+
+        /* Иначе запрашиваем только нужную категорию (быстрый лёгкий ответ
+           на 20–100 элементов вместо ожидания 10 МБ всего каталога), а при
+           сбое или если сервер игнорирует category_id — откатываемся к fetchAll */
+        var action = tab === 'series' ? 'get_series' : 'get_vod_streams';
+        self.catP[key] = self.api(action, '&category_id=' + enc(catId), { timeout: 25000, retries: 2 }).then(function (list) {
+            if (!(list instanceof Array)) throw new Error('bad cat list');
+            var own = [];
+            for (var i = 0; i < list.length; i++) {
+                var raw = list[i];
+                if (!raw) continue;
+                /* часть серверов игнорирует category_id — фильтруем сами */
+                if (raw.category_id !== undefined && raw.category_id !== null &&
+                    String(raw.category_id) !== String(catId)) continue;
+                own.push(raw);
+            }
+            return self.normList(tab, own, catId).then(function (normed) {
+                self.catCache[key] = normed;
+                self.catP[key] = null;
+                return normed;
             });
-        }).then(filter, function (e) {
-            self.catP[key] = null;
-            throw e;
+        }, function (err) {
+            if (self.allBad && self.allBad[tab]) {
+                self.catP[key] = null;
+                throw err;
+            }
+            return self.fetchAll(tab).then(filterFromAll, function (e2) {
+                self.catP[key] = null;
+                throw e2;
+            });
         });
         return self.catP[key];
+    };
+
+    M24Json.prototype.loadAll = function (tab) {
+        return this.fetchAll(tab);
     };
 
     M24Json.prototype.loadCat = function (tab, catId, offset, limit) {
@@ -1635,9 +1815,15 @@ var API = (function () {
         return Promise.resolve({ items: [], total: 0 });
     };
 
+    Xtream.prototype.loadAll = function (tab) {
+        if (this.media24 && this.media24.loadAll) return this.media24.loadAll(tab);
+        return Promise.reject(new Error('no loadAll'));
+    };
+
     function applyTemplate(tpl, channel, prog, provider) {
         var sUnix = Math.floor(prog.start / 1000);
         var eUnix = Math.floor(prog.stop / 1000);
+        var nowUnix = Math.floor(Date.now() / 1000);
         var url = channel.url || '';
         var isXtream = provider && provider.kind === 'xtream';
         if (isXtream) url = provider.streamUrl(channel);
@@ -1649,17 +1835,33 @@ var API = (function () {
             '{utc}': String(sUnix),
             '{lutc}': String(eUnix),
             '{timestamp}': String(sUnix),
+            '{now}': String(nowUnix),
+            '{offset}': String(Math.max(0, nowUnix - sUnix)),
             '{duration}': String(Math.max(1, Math.round((prog.stop - prog.start) / 1000))),
             '{durm}': String(Math.max(1, Math.round((prog.stop - prog.start) / 60000))),
             '{host}': provider ? (provider.host || '') : '',
             '{user}': provider ? (provider.p.user || '') : '',
             '{pass}': provider ? (provider.p.pass || '') : ''
         };
-        var out = tpl;
-        for (var k in map) {
-            if (Object.prototype.hasOwnProperty.call(map, k)) {
-                out = out.split(k).join(map[k]);
+        var out = String(tpl || '').replace(/&amp;/gi, '&');
+        /* IPTV M3U catchup standard: ${start}/${timestamp} are Unix seconds.
+           Наши старые {start}/{end} остаются датами Xtream (Y-m-d:H-i). */
+        var dollarMap = {
+            '${start}': String(sUnix),
+            '${end}': String(eUnix),
+            '${timestamp}': String(nowUnix),
+            '${now}': String(nowUnix),
+            '${offset}': String(Math.max(0, nowUnix - sUnix)),
+            '${duration}': String(Math.max(1, eUnix - sUnix))
+        };
+        var dk;
+        for (dk in dollarMap) {
+            if (Object.prototype.hasOwnProperty.call(dollarMap, dk)) {
+                out = out.split(dk).join(dollarMap[dk]);
             }
+        }
+        for (var k in map) {
+            if (Object.prototype.hasOwnProperty.call(map, k)) out = out.split(k).join(map[k]);
         }
         return out;
     }
