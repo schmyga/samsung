@@ -2490,12 +2490,13 @@ var App = (function () {
 
     /* Архив догнал эфир: меняем поток молча, без плашки и без паузы
        интерфейса — зритель просто продолжает смотреть канал. */
-    function catchupBackLive(channel, ctx, reason) {
+    function catchupBackLive(channel, ctx, reason, reachedLive) {
         if (!ctx || state.now !== ctx.now) return;
         if (U.log) U.log('I', 'archive', 'return live · ' + (reason || 'archive edge') +
             ' · ' + ((channel && channel.name) || 'channel'));
         state.catchupCtx = null;
         playLive(channel, ctx.list);
+        if (reachedLive) setTimeout(function () { UI.toast(T('toast.reachedLive')); }, 300);
     }
 
     /* На части IPTV-серверов (Flussonic/Nimble/M3U с ?utc=… или .ts) Tizen AVPlay
@@ -2606,7 +2607,7 @@ var App = (function () {
             ctx.pendingAbs = null;
             if (targetAbs === undefined || targetAbs === null) return;
             if (targetAbs >= Date.now() - 5000) {
-                catchupBackLive(ctx.channel, ctx);
+                catchupBackLive(ctx.channel, ctx, 'seek reached live', true);
                 return;
             }
             playCatchupFast(ctx.channel, ctx.prog, targetAbs, ctx);
@@ -2623,6 +2624,7 @@ var App = (function () {
         var changed = !ctx.prog || ctx.prog.start !== prog.start;
         ctx.prog = prog;
         ctx.startAbs = start;
+        ctx.requestStop = stop;
         ctx.playerBasePosition = null;
         if (start > prog.start + 2000) ctx.serverSeeked = true;
         var target = { start: start, stop: stop, title: prog.title, desc: prog.desc };
@@ -2658,7 +2660,7 @@ var App = (function () {
             '…' + new Date(end).toISOString() + ' · variants=' + vars.length);
         state.catchupCtx = {
             channel: channel, prog: prog, list: liveItems, now: now, startAbs: start,
-            schedule: schedule || null, varIdx: -1, playerBasePosition: null
+            requestStop: end, schedule: schedule || null, varIdx: -1, playerBasePosition: null
         };
         if (!silent) {
             UI.openPlayer(channel.name,
@@ -2708,7 +2710,13 @@ var App = (function () {
         var playedRaw = window.Player.lastPosition ? window.Player.lastPosition() : 0;
         var played = (state.provider && state.provider.kind === 'm3u')
             ? Math.max(0, playedRaw - (ctx.playerBasePosition || 0)) : playedRaw;
-        var edge = (ctx.startAbs || prog.start) + played;
+        /* onstreamcompleted означает, что сервер отдал весь запрошенный нами
+           диапазон. Для растущего архива это надёжнее native position: Tizen
+           иногда возвращает сегментную базу и после вычитания получается ноль,
+           из-за чего продолжение ошибочно открывалось снова с начала передачи. */
+        var measuredEdge = (ctx.startAbs || prog.start) + played;
+        var edge = ctx.requestStop && ctx.requestStop > measuredEdge
+            ? ctx.requestStop : measuredEdge;
         var nowTs = Date.now();
 
         /* Поток оборвался там же, где начался: дальше не крутим один и тот
@@ -2722,7 +2730,7 @@ var App = (function () {
             playCatchupFast(ch, prog, edge, ctx);
             return;
         }
-        if (edge >= nowTs - 5000) { catchupBackLive(ch, ctx); return; }
+        if (edge >= nowTs - 5000) { catchupBackLive(ch, ctx, 'archive reached live', true); return; }
 
         var next = nextProgram(ctx, prog.stop);
         if (next && edge > next.stop + 1000) {
@@ -2731,6 +2739,19 @@ var App = (function () {
         }
         if (next && next.start <= nowTs + 60000) {
             playCatchupFast(ch, next, Math.max(next.start, edge), ctx);
+            return;
+        }
+        /* У канала с архивом может совсем не быть EPG. Тогда продолжаем
+           непрерывную временную сетку по 30 минут, не уходя в live на границе. */
+        if (!next && prog.synthetic && edge < nowTs - 5000) {
+            var syntheticNext = {
+                start: prog.stop,
+                stop: prog.stop + 30 * 60000,
+                title: T('epg.noData'), desc: '', synthetic: true
+            };
+            if (!ctx.schedule) ctx.schedule = [];
+            ctx.schedule.push(syntheticNext);
+            playCatchupFast(ch, syntheticNext, Math.max(syntheticNext.start, edge), ctx);
             return;
         }
         /* Сетка из открытого гида кончилась — один раз перечитываем EPG,
@@ -2793,8 +2814,17 @@ var App = (function () {
         var ch = liveChannel();
         if (!ch || !canCatchup(ch)) return false;
         epgFor(ch).then(function (list) {
-            var nn = EPG.nowNext(list, Date.now());
+            var nowTs = Date.now();
+            var nn = EPG.nowNext(list, nowTs);
             if (nn.now) playCatchup(ch, nn.now, 0, null, false, list);
+            else {
+                /* Архив может существовать без EPG. В таком случае кнопка PLAY
+                   запускает текущий условный получасовой интервал с начала. */
+                var step = 30 * 60000;
+                var start = Math.floor(nowTs / step) * step;
+                var slot = { start: start, stop: start + step, title: T('epg.noData'), desc: '', synthetic: true };
+                playCatchup(ch, slot, 0, null, false, [slot]);
+            }
         });
         return true;
     }
