@@ -918,6 +918,23 @@ var UI = (function () {
         return s ? s.charAt(0) : '•';
     }
 
+    var CHANNEL_FALLBACK_ICON = 'images/icon.png';
+
+    /* Единый fallback для всех изображений телеканала. Если внешний адрес
+       отсутствует или сломан, в любом месте интерфейса показываем AndrozonTV. */
+    function setChannelLogo(img, url, placeholder) {
+        if (!img) return;
+        var fallback = placeholder || CHANNEL_FALLBACK_ICON;
+        img.setAttribute('data-channel-logo', '1');
+        img.onerror = function () {
+            if (this.getAttribute('src') !== fallback) this.setAttribute('src', fallback);
+            else this.style.display = 'none';
+        };
+        img.style.display = '';
+        img.style.visibility = 'visible';
+        img.setAttribute('src', url || fallback);
+    }
+
     /* логотип с плиткой-инициалом: провайдер может не отдавать иконку */
     function logoBox(item, cls) {
         var box = el('span', 'icobox' + (cls ? ' ' + cls : ''));
@@ -925,9 +942,7 @@ var UI = (function () {
         var img = el('img', 'icoimg');
         img.setAttribute('alt', '');
         img.onload = function () { box.firstChild.style.display = 'none'; };
-        img.onerror = function () { img.style.display = 'none'; };
-        /* У каналов без логотипа показываем фирменный значок AndrozonTV. */
-        img.setAttribute('src', (item && item.icon) ? item.icon : 'images/icon.png');
+        setChannelLogo(img, item && item.icon);
         box.appendChild(img);
         return box;
     }
@@ -1104,7 +1119,9 @@ var UI = (function () {
 
         var img = el('img', 'iposter');
         img.setAttribute('alt', '');
-        if (it.icon) {
+        if (S.tab === 'live') {
+            setChannelLogo(img, it.icon);
+        } else if (it.icon) {
             img.setAttribute('src', it.icon);
             img.onerror = function () { this.style.visibility = 'hidden'; };
         } else {
@@ -1231,18 +1248,20 @@ var UI = (function () {
 
     /* логотип может прийти из XMLTV уже после отрисовки строки */
     function applyRowLogo(row, item) {
-        if (!row || !item || !item.icon) return;
+        if (!row || !item) return;
         var box = row.getElementsByClassName('icobox')[0];
-        if (!box || box.getElementsByClassName('icoimg').length) return;
-        var img = el('img', 'icoimg');
+        if (!box) return;
+        var imgs = box.getElementsByClassName('icoimg');
+        var img = imgs.length ? imgs[0] : el('img', 'icoimg');
         img.setAttribute('alt', '');
         img.onload = function () {
             var ph = box.getElementsByClassName('icoph')[0];
             if (ph) ph.style.display = 'none';
         };
-        img.onerror = function () { img.style.display = 'none'; };
-        img.setAttribute('src', item.icon);
-        box.appendChild(img);
+        /* Если настоящий логотип позже пришёл из XMLTV, заменяем им ранее
+           показанный fallback, а не оставляем фирменный значок навсегда. */
+        setChannelLogo(img, item.icon);
+        if (!imgs.length) box.appendChild(img);
     }
 
     /* логотипы из XMLTV приходят после отрисовки: обновляем видимые строки */
@@ -1251,6 +1270,12 @@ var UI = (function () {
         for (var i = 0; i < rows.length; i++) {
             var it = S.view[parseInt(rows[i].getAttribute('data-i'), 10)];
             if (it) applyRowLogo(rows[i], it);
+        }
+        /* Одновременно обновляем большую карточку справа. */
+        if (S.tab === 'live') {
+            var current = currentItem();
+            var infoLogo = qs('#info-body .iposter');
+            if (current && infoLogo) setChannelLogo(infoLogo, current.icon);
         }
     }
 
@@ -2871,12 +2896,7 @@ var UI = (function () {
         qs('#p-elapsed').style.width = '0%';
 
         var logo = qs('#p-logo');
-        logo.style.display = '';
-        logo.onerror = function () {
-            if (this.getAttribute('src') !== 'images/icon.png') this.setAttribute('src', 'images/icon.png');
-            else this.style.display = 'none';
-        };
-        logo.setAttribute('src', (media && media.icon) ? media.icon : 'images/icon.png');
+        setChannelLogo(logo, media && media.icon);
         setPlayerHint(media && media.live ? T('player.hintLive') : T('player.hintVod'));
 
         qs('#ov-player').classList.remove('hidden');
