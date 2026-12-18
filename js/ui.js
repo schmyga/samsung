@@ -922,14 +922,13 @@ var UI = (function () {
     function logoBox(item, cls) {
         var box = el('span', 'icobox' + (cls ? ' ' + cls : ''));
         box.appendChild(el('span', 'icoph', initialOf(item && item.name)));
-        if (item && item.icon) {
-            var img = el('img', 'icoimg');
-            img.setAttribute('alt', '');
-            img.onload = function () { box.firstChild.style.display = 'none'; };
-            img.onerror = function () { img.style.display = 'none'; };
-            img.setAttribute('src', item.icon);
-            box.appendChild(img);
-        }
+        var img = el('img', 'icoimg');
+        img.setAttribute('alt', '');
+        img.onload = function () { box.firstChild.style.display = 'none'; };
+        img.onerror = function () { img.style.display = 'none'; };
+        /* У каналов без логотипа показываем фирменный значок AndrozonTV. */
+        img.setAttribute('src', (item && item.icon) ? item.icon : 'images/icon.png');
+        box.appendChild(img);
         return box;
     }
 
@@ -2198,11 +2197,25 @@ var UI = (function () {
         qs('#ov-epg').classList.remove('hidden');
         var token = S.epgReq = (S.epgReq || 0) + 1;
         var deepDone = false;
+        function noGuideSlots() {
+            if (!archNow()) return [];
+            var out = [], step = 30 * 60000, now = Date.now();
+            var from = Math.max(S.epgArchiveFrom || (now - archDaysNow() * 86400000), now - days * 86400000);
+            from = Math.floor(from / step) * step;
+            var to = Math.ceil(now / step) * step;
+            for (var at = from; at < to; at += step) {
+                out.push({ start: at, stop: at + step, title: T('epg.noData'), desc: '', synthetic: true });
+            }
+            return out;
+        }
         function paintEpg(list, deep) {
             if (!S.epgOpen || token !== S.epgReq) return;
             if (deep) deepDone = true;
             else if (deepDone) return;
             var sliced = EPG.slice(list || [], Date.now() - days * 86400000, Date.now() + 3 * 86400000);
+            /* Если архив есть, но провайдер не дал EPG, создаём нейтральные
+               интервалы по 30 минут. Каждый такой интервал можно запускать. */
+            if (!sliced.length) sliced = noGuideSlots();
             /* лёгкий ответ не должен затирать уже показанный архив */
             if (!deep && S.epgList.length && sliced.length < S.epgList.length) return;
             S.epgList = sliced;
@@ -2229,8 +2242,12 @@ var UI = (function () {
         }, function () {
             clearTimeout(lightFallbackTimer);
             if (!S.epgOpen || token !== S.epgReq) return;
-            if (!S.epgList.length) qs('#epg-sub').textContent = T('epg.unavailable');
-            renderEpg();
+            var fallback = noGuideSlots();
+            if (fallback.length) paintEpg(fallback, true);
+            else {
+                if (!S.epgList.length) qs('#epg-sub').textContent = T('epg.unavailable');
+                renderEpg();
+            }
         });
         /* Плейлист мог умолчать про архив — спрашиваем сервер сами и,
            если архив есть, обновляем шапку и точки каналов. */
@@ -2854,14 +2871,12 @@ var UI = (function () {
         qs('#p-elapsed').style.width = '0%';
 
         var logo = qs('#p-logo');
-        if (media && media.icon) {
-            logo.style.display = '';
-            logo.onerror = function () { this.style.display = 'none'; };
-            logo.setAttribute('src', media.icon);
-        } else {
-            logo.removeAttribute('src');
-            logo.style.display = 'none';
-        }
+        logo.style.display = '';
+        logo.onerror = function () {
+            if (this.getAttribute('src') !== 'images/icon.png') this.setAttribute('src', 'images/icon.png');
+            else this.style.display = 'none';
+        };
+        logo.setAttribute('src', (media && media.icon) ? media.icon : 'images/icon.png');
         setPlayerHint(media && media.live ? T('player.hintLive') : T('player.hintVod'));
 
         qs('#ov-player').classList.remove('hidden');
