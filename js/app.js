@@ -507,9 +507,10 @@ var App = (function () {
         scheduleLiveEpg(provider);
         preloadLogos(liveItems.slice(0, 20));
         epgWarmP = ensureAddress().catch(function () {}).then(function () {
-            /* прогреваем первую страницу из 100 каналов (две лёгкие пачки по 50),
-               чтобы при первом открытии списка каналов программа была уже в памяти */
-            return prefetchEpg(liveItems.slice(0, 100), null);
+            /* Сначала только 15 видимых каналов: их программа и архивные точки
+               появляются быстро. Остальные страницы загрузятся по навигации,
+               не задерживая старт плеера и не конкурируя с AVPlay. */
+            return prefetchEpg(liveItems.slice(0, 15), null);
         }).catch(function () {
         }).then(function () {
             epgWarmP = null;
@@ -1211,7 +1212,14 @@ var App = (function () {
     }
 
     function newArrivals(tab) {
-        return items(tab) || [];
+        var all = items(tab) || [];
+        var now = Date.now(), cutoff = now - 3 * 86400000, out = [];
+        for (var i = 0; i < all.length; i++) {
+            var it = all[i] || {};
+            var ts = Math.max((Number(it.added) || 0) * 1000, Number(it.firstSeen) || 0);
+            if (ts >= cutoff && ts <= now + 86400000) out.push(it);
+        }
+        return out;
     }
 
     function ensureNew(tab) {
