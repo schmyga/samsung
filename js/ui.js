@@ -733,7 +733,16 @@ var UI = (function () {
             S.cats = cats;
             return;
         }
+        /* По умолчанию открываем реальную категорию провайдера «Новинки»,
+           если она существует. Иначе используем локальные новые поступления. */
+        var providerNew = null;
+        for (var ni = 0; ni < cats.length; ni++) {
+            if (/(нов|new|neu|aktuell|latest|recent|послед)/i.test(String(cats[ni].name || ''))) {
+                providerNew = cats[ni]; break;
+            }
+        }
         S.cats = [
+            providerNew ? { id: providerNew.id, name: providerNew.name } : { id: '__new', name: T('cat.new') },
             { id: '__search', name: T('cat.search') },
             { id: '__fav', name: T('cat.fav') },
             { id: '__cats', name: T('cat.cats') }
@@ -1406,6 +1415,33 @@ var UI = (function () {
         }
     }
 
+    function moveLivePage(dir) {
+        var size = pageSize();
+        var pages = Math.max(1, Math.ceil(S.view.length / size));
+        var page = Math.floor(S.itemIdx / size);
+        var next = page + dir;
+        if (next < 0) {
+            if (S.itemIdx !== 0) {
+                S.itemIdx = 0;
+                renderInfo();
+                updateHint();
+                focusZone();
+            } else {
+                S.zone = 'cats';
+                focusZone();
+            }
+            return;
+        }
+        if (next >= pages) return;
+        var local = S.itemIdx % size;
+        S.itemIdx = Math.min(S.view.length - 1, next * size + local);
+        S.page = next;
+        renderItems();
+        renderInfo();
+        updateHint();
+        focusZone();
+    }
+
     function moveCat(delta) {
         var n = S.cats.length;
         if (!n) return;
@@ -1550,17 +1586,31 @@ var UI = (function () {
         }
 
         if (code === K.LEFT) {
-            if (S.itemIdx % S.cols === 0) { S.zone = 'cats'; focusZone(); }
+            if (S.tab === 'live') moveLivePage(-1);
+            else if (S.itemIdx % S.cols === 0) { S.zone = 'cats'; focusZone(); }
             else moveItem(-1);
         } else if (code === K.RIGHT) {
-            if (S.tab === 'live') { openEpg(currentItem()); return true; }
-            if (S.itemIdx + 1 < S.view.length) moveItem(1);
+            if (S.tab === 'live') moveLivePage(1);
+            else if (S.itemIdx + 1 < S.view.length) moveItem(1);
         } else if (code === K.UP) {
-            if (S.itemIdx < S.cols) { S.zone = 'tabs'; focusZone(); }
+            if (S.tab === 'live') {
+                if (S.itemIdx === 0) {
+                    S.itemIdx = S.view.length - 1;
+                    S.page = Math.floor(S.itemIdx / pageSize());
+                    renderItems(); renderInfo(); updateHint(); focusZone();
+                } else moveItem(-1);
+            } else if (S.itemIdx < S.cols) { S.zone = 'tabs'; focusZone(); }
             else moveItem(-S.cols);
         } else if (code === K.DOWN) {
-            if (S.tab !== 'live' && S.itemIdx >= S.view.length - 1 && loadMoreItems()) return true;
-            moveItem(S.cols);
+            if (S.tab === 'live') {
+                if (S.itemIdx >= S.view.length - 1) {
+                    S.itemIdx = 0; S.page = 0;
+                    renderItems(); renderInfo(); updateHint(); focusZone();
+                } else moveItem(1);
+            } else {
+                if (S.itemIdx >= S.view.length - 1 && loadMoreItems()) return true;
+                moveItem(S.cols);
+            }
         }
         return true;
     }
