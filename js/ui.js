@@ -227,7 +227,9 @@ var UI = (function () {
         S.screen = name;
     }
 
-    function pageSize() { return S.tab === 'live' ? 100 : 60; }
+    /* На ТВ одновременно показываем 15 компактных строк. Ограничение DOM
+       также не даёт EPG-загрузчику запускать работу сразу для 100 каналов. */
+    function pageSize() { return S.tab === 'live' ? 15 : 60; }
 
     /* #app масштабируется через transform: rect-координаты уже уменьшены,
        а scrollTop — нет. Делим смещение на масштаб, иначе на телевизорах
@@ -814,34 +816,27 @@ var UI = (function () {
         updateHint();
     }
 
-    /* По дате добавления. Если дат нет (M3U, часть Media24), сохраняем
-       исходный порядок — провайдер уже отдал новые первыми. Локальные
-       firstSeen тоже участвуют: свежее поднимается наверх. */
+    /* Сортируем только по собственной дате элемента. Раньше бездаточный
+       сериал наследовал дату соседнего фильма — NEW размножался, а реально
+       обновлённый сериал терял первое место. При отсутствии даты сохраняем
+       исходный порядок провайдера (Media24 обычно уже отдаёт актуальное первым). */
     function sortNewest(list) {
         if (!list.length) return list;
-        /* у новинок дата часто пропущена: наследуем её от ближайшего
-           датированного соседа ниже по списку провайдера, чтобы новинки
-           не тонули под старыми датированными фильмами */
-        var inherits = [];
-        var lastTs = 0;
-        for (var i = list.length - 1; i >= 0; i--) {
+        var rows = [], dated = false;
+        for (var i = 0; i < list.length; i++) {
             var ts = freshTs(list[i]);
-            if (ts > 0) lastTs = ts;
-            inherits[i] = lastTs;
-        }
-        var dated = false;
-        for (var j = 0; j < inherits.length; j++) {
-            if (inherits[j] > 0) { dated = true; break; }
+            if (ts > 0) dated = true;
+            rows.push({ it: list[i], ts: ts, ord: i });
         }
         if (!dated) return list;
-        var rows = [];
-        for (var k = 0; k < list.length; k++) rows.push({ it: list[k], ts: inherits[k], ord: k });
         rows.sort(function (a, b) {
-            if (a.ts !== b.ts) return b.ts - a.ts;
+            if (a.ts && b.ts && a.ts !== b.ts) return b.ts - a.ts;
+            if (a.ts && !b.ts) return -1;
+            if (!a.ts && b.ts) return 1;
             return a.ord - b.ord;
         });
         var out = [];
-        for (var m = 0; m < rows.length; m++) out.push(rows[m].it);
+        for (var j = 0; j < rows.length; j++) out.push(rows[j].it);
         return out;
     }
 
@@ -1039,10 +1034,9 @@ var UI = (function () {
         }
     }
 
-    /* Свежее поступление: провайдер отдаёт added в секундах, а если даты
-       нет или она битая — локальная метка первого появления (firstSeen).
-       Значок NEW висит неделю — «новинки» за сегодня-вчера видно сразу. */
-    var NEW_MS = 7 * 86400000;
+    /* NEW означает действительно свежее поступление, а не весь каталог:
+       провайдерская дата или обнаружение после базового сканирования, 72 часа. */
+    var NEW_MS = 3 * 86400000;
     function freshTs(item) {
         if (!item) return 0;
         var added = (item.added || 0) * 1000;
@@ -1112,6 +1106,7 @@ var UI = (function () {
     function renderInfo() {
         var box = qs('#info-body');
         U.clear(box);
+        if (S.infoEnrichTimer) { clearTimeout(S.infoEnrichTimer); S.infoEnrichTimer = null; }
         var it = currentItem();
         if (!it) return;
 
@@ -1188,47 +1183,52 @@ var UI = (function () {
 
         box.appendChild(el('div', 'ilabel', isSeries ? T('info.openSeries') : T('info.watch')));
 
-        app().tmdbFor(it, isSeries ? 'series' : 'movies').then(function (meta) {
-            if (!meta || token !== S.infoToken) return;
-            meta2.textContent = vodMeta({
-                rating: it.rating || meta.rating,
-                year: itemYear(it) || meta.year,
-                genres: meta.genres,
-                kind: isSeries ? T('info.series') : T('info.movie')
-            });
-            if (!desc && meta.plot) {
-                desc = el('div', 'idesc', meta.plot);
-                box.insertBefore(desc, favBox);
-            }
-            if (!it.icon && meta.poster) {
-                img.setAttribute('src', meta.poster);
-                img.style.visibility = 'visible';
-            }
-        });
-
-        /* Провайдер умеет отдавать карточку фильма (get_vod_info): описание,
-           длительность, жанр, рейтинг, год, страна, актёры. Списки этих
-           полей не содержат, поэтому спрашиваем отдельно. */
-        if (app().details) {
-            app().details(it).then(function (d) {
-                if (!d || token !== S.infoToken) return;
-                var min = d.durSecs ? Math.max(1, Math.round(d.durSecs / 60)) : 0;
+        /* При быстром листании не запускаем TMDB + get_vod_info для каждой
+           промежуточной карточки. Обогащаем только элемент, на котором зритель
+           задержался 550 мс; предыдущий таймер отменяется renderInfo(). */
+        S.infoEnrichTimer = setTimeout(function () {
+            S.infoEnrichTimer = null;
+            if (token !== S.infoToken) return;
+            app().tmdbFor(it, isSeries ? 'series' : 'movies').then(function (meta) {
+                if (!meta || token !== S.infoToken) return;
                 meta2.textContent = vodMeta({
-                    rating: it.rating || d.rating,
-                    year: itemYear(it) || d.year,
-                    genres: d.genre ? [d.genre] : null,
+                    rating: it.rating || meta.rating,
+                    year: itemYear(it) || meta.year,
+                    genres: meta.genres,
                     kind: isSeries ? T('info.series') : T('info.movie')
-                }) + (min ? ' · ' + T('detail.min', { n: min }) : '');
-                if (!desc && d.plot) {
-                    desc = el('div', 'idesc', d.plot);
+                });
+                if (!desc && meta.plot) {
+                    desc = el('div', 'idesc', meta.plot);
                     box.insertBefore(desc, favBox);
                 }
-                if (!it.icon && d.poster) {
-                    img.setAttribute('src', d.poster);
+                if (!it.icon && meta.poster) {
+                    img.setAttribute('src', meta.poster);
                     img.style.visibility = 'visible';
                 }
-            }, function () {});
-        }
+            });
+
+            /* Детали провайдера также спрашиваем только после остановки фокуса. */
+            if (app().details) {
+                app().details(it).then(function (d) {
+                    if (!d || token !== S.infoToken) return;
+                    var min = d.durSecs ? Math.max(1, Math.round(d.durSecs / 60)) : 0;
+                    meta2.textContent = vodMeta({
+                        rating: it.rating || d.rating,
+                        year: itemYear(it) || d.year,
+                        genres: d.genre ? [d.genre] : null,
+                        kind: isSeries ? T('info.series') : T('info.movie')
+                    }) + (min ? ' · ' + T('detail.min', { n: min }) : '');
+                    if (!desc && d.plot) {
+                        desc = el('div', 'idesc', d.plot);
+                        box.insertBefore(desc, favBox);
+                    }
+                    if (!it.icon && d.poster) {
+                        img.setAttribute('src', d.poster);
+                        img.style.visibility = 'visible';
+                    }
+                }, function () {});
+            }
+        }, 550);
     }
 
     function itemYear(item) {

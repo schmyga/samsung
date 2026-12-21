@@ -1306,7 +1306,12 @@ var API = (function () {
             quality: m24Str(raw, ['quality', 'format', 'resolution', 'video_quality', 'quality_name']),
             lang: m24Str(raw, ['lang', 'language', 'original_language']),
             dur: raw.duration || 0,
-            added: m24Time(raw),
+            /* Для сериалов важнее обновление/новая серия, чем дата создания
+               карточки сериала. Так актуальный сериал поднимается первым. */
+            added: kind === 'series'
+                ? m24Time(raw, ['updated', 'updated_at', 'last_modified', 'modified',
+                    'added', 'add_date', 'date_added', 'created', 'created_at', 'date'])
+                : m24Time(raw),
             kind: kind,
             fid: fid,
             url: raw.url || ''
