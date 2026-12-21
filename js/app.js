@@ -411,16 +411,17 @@ var App = (function () {
             state.applying = false;
             state.status = 'ok';
             state.loadedAt = Date.now();
-            if (!browsing) warmStart();
             if (browsing) {
                 UI.loadingStop();
                 UI.reload();
                 if (UI.state.screen === 'settings') UI.applyLang();
             } else {
-                bootReady(function () {
-                    UI.loadingStop();
-                    UI.bootFinish(function () {
-                        enterBrowse();
+                warmStart().then(function () {
+                    bootReady(function () {
+                        UI.loadingStop();
+                        UI.bootFinish(function () {
+                            enterBrowse();
+                        });
                     });
                 });
             }
@@ -498,6 +499,21 @@ var App = (function () {
        серверный прокси epg.php с накопленной историей, а не упёрся в
        урезанный 1–2-дневный XMLTV провайдера. */
     var epgWarmP = null;
+    function prefetchAllEpg(channels) {
+        var list = channels || [];
+        var at = 0;
+        function next() {
+            if (at >= list.length) return Promise.resolve();
+            /* Один пакет на 100 каналов: сервер фильтрует XMLTV один раз,
+               телевизор заполняет кэш всей сотни. Никаких поштучных fallback
+               на старте — отсутствующий EPG не должен тормозить остальные. */
+            var part = list.slice(at, at + 100);
+            at += 100;
+            return prefetchEpgBatch(part, null).catch(function () { return false; }).then(next);
+        }
+        return next();
+    }
+
     function warmEpgData() {
         if (epgWarmP) return epgWarmP;
         var liveItems = (state.data.live && state.data.live.items) || [];
@@ -507,10 +523,9 @@ var App = (function () {
         scheduleLiveEpg(provider);
         preloadLogos(liveItems.slice(0, 20));
         epgWarmP = ensureAddress().catch(function () {}).then(function () {
-            /* Сначала только 15 видимых каналов: их программа и архивные точки
-               появляются быстро. Остальные страницы загрузятся по навигации,
-               не задерживая старт плеера и не конкурируя с AVPlay. */
-            return prefetchEpg(liveItems.slice(0, 15), null);
+            /* Пока видны стартовые зелёные точки, пакетами заполняем EPG всех
+               каналов. Список откроется только после готовности общего кэша. */
+            return prefetchAllEpg(liveItems);
         }).catch(function () {
         }).then(function () {
             epgWarmP = null;
@@ -622,11 +637,14 @@ var App = (function () {
             ensureTab('live').then(function () {
                 state.status = 'ok';
                 state.loadedAt = Date.now();
-                warmStart();
-                bootReady(function () {
-                    UI.bootFinish(function () {
-                        enterBrowse();
-                        startPolling();
+                /* Не открываем список с пустыми строками: стартовая заставка
+                   остаётся до завершения пакетного EPG для всех каналов. */
+                warmStart().then(function () {
+                    bootReady(function () {
+                        UI.bootFinish(function () {
+                            enterBrowse();
+                            startPolling();
+                        });
                     });
                 });
             }, function () {
