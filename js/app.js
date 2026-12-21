@@ -17,6 +17,8 @@ var App = (function () {
         epgDeepCache: {},
         epgDeepPending: {},
         epgBad: {},
+        epgNowPending: null,
+        epgNowReady: false,
         favs: {},
         mac: '',
         macKind: 'mac',
@@ -416,13 +418,10 @@ var App = (function () {
                 UI.reload();
                 if (UI.state.screen === 'settings') UI.applyLang();
             } else {
-                warmStart().then(function () {
-                    bootReady(function () {
-                        UI.loadingStop();
-                        UI.bootFinish(function () {
-                            enterBrowse();
-                        });
-                    });
+                warmStart();
+                bootReady(function () {
+                    UI.loadingStop();
+                    UI.bootFinish(function () { enterBrowse(); });
                 });
             }
         }, function () {
@@ -499,19 +498,71 @@ var App = (function () {
        серверный прокси epg.php с накопленной историей, а не упёрся в
        урезанный 1–2-дневный XMLTV провайдера. */
     var epgWarmP = null;
-    function prefetchAllEpg(channels) {
-        var list = channels || [];
-        var at = 0;
-        function next() {
-            if (at >= list.length) return Promise.resolve();
-            /* Один пакет на 100 каналов: сервер фильтрует XMLTV один раз,
-               телевизор заполняет кэш всей сотни. Никаких поштучных fallback
-               на старте — отсутствующий EPG не должен тормозить остальные. */
-            var part = list.slice(at, at + 100);
-            at += 100;
-            return prefetchEpgBatch(part, null).catch(function () { return false; }).then(next);
+    function epgNowStorageKey() {
+        return 'epgNow.' + U.hash(state.profile ? profileId(state.profile) : 'none');
+    }
+
+    function applyEpgNow(data, liveItems) {
+        if (!data || !data.channels) return false;
+        if (data.updated && Date.now() - Number(data.updated) * 1000 > 3 * 86400000) return false;
+        var changed = false;
+        for (var i = 0; i < liveItems.length; i++) {
+            var ch = liveItems[i];
+            var row = data.channels[U.hash(channelKey(ch))];
+            if (!row || !row.programmes || !row.programmes.length) continue;
+            var list = [];
+            for (var j = 0; j < row.programmes.length; j++) {
+                var p = row.programmes[j];
+                list.push({ start: Number(p.start || 0) * 1000, stop: Number(p.stop || 0) * 1000,
+                    title: String(p.title || ''), desc: '' });
+            }
+            state.epgCache[channelKey(ch)] = { at: Date.now(), list: list };
+            if (!ch.icon && row.icon) ch.icon = row.icon;
+            changed = true;
         }
-        return next();
+        if (changed && window.UI) {
+            if (UI.refreshLogos) UI.refreshLogos();
+            if (UI.refresh) UI.refresh();
+        }
+        return changed;
+    }
+
+    function refreshEpgNow(liveItems) {
+        if (state.epgNowPending) return state.epgNowPending;
+        var base = String(window.ANDROZON.portal || '').replace(/\/+$/, '');
+        if (!base || !liveItems.length) return Promise.resolve(false);
+        var rows = [], ids = [], seen = {};
+        for (var i = 0; i < liveItems.length; i++) {
+            var ch = liveItems[i], cids = [ch.epgId, ch.streamId, ch.id], clean = [];
+            for (var j = 0; j < cids.length; j++) {
+                var id = String(cids[j] || '');
+                if (!id || !/^[A-Za-z0-9_.:-]{1,64}$/.test(id)) continue;
+                clean.push(id);
+                if (!seen[id]) { seen[id] = true; ids.push(id); }
+            }
+            rows.push({ key: U.hash(channelKey(ch)), name: String(ch.name || '').substring(0, 120), ids: clean });
+        }
+        var body = U.encodeParams({
+            mode: 'now', mac: state.address.mac || '', id: state.address.id || '',
+            ids: ids.join(','), channels: JSON.stringify(rows)
+        });
+        state.epgNowPending = U.request(base + '/epg.php', {
+            method: 'POST', type: 'json', timeout: 180000,
+            headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: body
+        }).then(function (data) {
+            state.epgNowPending = null;
+            state.epgNowReady = true;
+            if (data && data.ok) {
+                U.storageSet(epgNowStorageKey(), data);
+                return applyEpgNow(data, liveItems);
+            }
+            return false;
+        }, function () {
+            state.epgNowPending = null;
+            state.epgNowReady = true;
+            return false;
+        });
+        return state.epgNowPending;
     }
 
     function warmEpgData() {
@@ -522,10 +573,11 @@ var App = (function () {
         loadGuideLogos();
         scheduleLiveEpg(provider);
         preloadLogos(liveItems.slice(0, 20));
+        /* Сначала мгновенно применяем последний компактный снимок. Обновление
+           всех каналов идёт одним серверным запросом и никогда не держит заставку. */
+        applyEpgNow(U.storageGet(epgNowStorageKey(), null), liveItems);
         epgWarmP = ensureAddress().catch(function () {}).then(function () {
-            /* Пока видны стартовые зелёные точки, пакетами заполняем EPG всех
-               каналов. Список откроется только после готовности общего кэша. */
-            return prefetchAllEpg(liveItems);
+            refreshEpgNow(liveItems); /* намеренно не ждём сеть */
         }).catch(function () {
         }).then(function () {
             epgWarmP = null;
@@ -637,14 +689,13 @@ var App = (function () {
             ensureTab('live').then(function () {
                 state.status = 'ok';
                 state.loadedAt = Date.now();
-                /* Не открываем список с пустыми строками: стартовая заставка
-                   остаётся до завершения пакетного EPG для всех каналов. */
-                warmStart().then(function () {
-                    bootReady(function () {
-                        UI.bootFinish(function () {
-                            enterBrowse();
-                            startPolling();
-                        });
+                /* Список открывается сразу; локальный снимок применяется
+                   синхронно, а единый компактный запрос обновляет его в фоне. */
+                warmStart();
+                bootReady(function () {
+                    UI.bootFinish(function () {
+                        enterBrowse();
+                        startPolling();
                     });
                 });
             }, function () {

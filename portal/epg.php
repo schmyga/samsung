@@ -893,6 +893,84 @@ function epg_db_serve($gz, $after = null)
     exit;
 }
 
+/* Компактный now/next JSON: телевизор передаёт массив своих каналов
+   [{key,name,ids:[...]}], сервер сопоставляет каждый с индексированной SQLite.
+   Исходный XMLTV и многодневная история на телевизор не отправляются. */
+function epg_db_now_rows($db, $guide, $channels)
+{
+    $now = time();
+    $out = array();
+    try {
+        $qHas = $db->prepare('SELECT 1 FROM prog WHERE guide = ? AND ch = ? AND sp > ? LIMIT 1');
+        $qKey = $db->prepare('SELECT ch FROM chan_key WHERE guide = ? AND key = ? LIMIT 1');
+        $qProg = $db->prepare('SELECT st, sp, title FROM prog WHERE guide = ? AND ch = ? AND sp > ? ORDER BY st LIMIT 3');
+        $qChan = $db->prepare('SELECT xml FROM chan WHERE guide = ? AND ch = ? LIMIT 1');
+    } catch (Exception $e) { return $out; }
+    foreach ($channels as $row) {
+        if (!is_array($row)) continue;
+        $key = substr((string)($row['key'] ?? ''), 0, 160);
+        if ($key === '') continue;
+        $candidates = array();
+        foreach ((array)($row['ids'] ?? array()) as $id) {
+            $id = trim((string)$id);
+            if ($id !== '' && preg_match('/^[A-Za-z0-9_.:-]{1,64}$/', $id)) $candidates[$id] = true;
+        }
+        $chosen = '';
+        foreach (array_keys($candidates) as $id) {
+            try { $qHas->execute(array($guide, $id, $now)); if ($qHas->fetchColumn()) { $chosen = $id; break; } }
+            catch (Exception $e) {}
+        }
+        if ($chosen === '') {
+            foreach (epg_name_keys((string)($row['name'] ?? '')) as $nk) {
+                try {
+                    $qKey->execute(array($guide, $nk));
+                    $id = (string)$qKey->fetchColumn();
+                    if ($id !== '') { $chosen = $id; break; }
+                } catch (Exception $e) {}
+            }
+        }
+        if ($chosen === '') continue;
+        $programmes = array();
+        try {
+            $qProg->execute(array($guide, $chosen, $now));
+            while ($p = $qProg->fetch(PDO::FETCH_ASSOC)) {
+                if ((int)$p['sp'] <= $now) continue;
+                $programmes[] = array('start' => (int)$p['st'], 'stop' => (int)$p['sp'],
+                    'title' => (string)$p['title']);
+                if (count($programmes) >= 2) break;
+            }
+        } catch (Exception $e) {}
+        if (!$programmes) continue;
+        $icon = '';
+        try {
+            $qChan->execute(array($guide, $chosen));
+            $xml = (string)$qChan->fetchColumn();
+            if (preg_match('/<icon[^>]+src="([^"]+)"/i', $xml, $mi)) $icon = epg_unesc($mi[1]);
+        } catch (Exception $e) {}
+        $out[$key] = array('channel' => $chosen, 'icon' => $icon, 'programmes' => $programmes);
+    }
+    return $out;
+}
+
+function epg_now_serve($data, $after = null)
+{
+    $data['ok'] = true;
+    $data['updated'] = time();
+    $raw = json_encode($data, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+    header('Content-Type: application/json; charset=utf-8');
+    header('Cache-Control: no-store, max-age=0');
+    header('Access-Control-Allow-Origin: *');
+    header('Content-Length: ' . strlen($raw));
+    echo $raw;
+    if ($after === null) exit;
+    while (@ob_get_level() > 0) @ob_end_flush();
+    @flush();
+    if (function_exists('fastcgi_finish_request')) @fastcgi_finish_request();
+    elseif (function_exists('litespeed_finish_request')) @litespeed_finish_request();
+    try { $after(); } catch (Exception $e) {}
+    exit;
+}
+
 /* ---------------- запрос ---------------- */
 
 if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'OPTIONS') {
@@ -908,6 +986,13 @@ $dev = device_resolve($mac, $devId);
 if (!$dev) epg_error(404, 'not_found');
 if ((string)($dev['status'] ?? 'active') !== 'active') epg_error(403, 'paused');
 
+$mode = (string)($_POST['mode'] ?? $_GET['mode'] ?? '');
+$nowChannels = array();
+if ($mode === 'now') {
+    $decoded = json_decode((string)($_POST['channels'] ?? ''), true);
+    if (is_array($decoded)) $nowChannels = array_slice($decoded, 0, 2000);
+}
+
 $rawIds = (string)($_POST['ids'] ?? $_GET['ids'] ?? '');
 $parts = preg_split('/[,;\s]+/', $rawIds);
 $ids = array();
@@ -917,9 +1002,22 @@ foreach ($parts as $part) {
     $ids[$id] = true;
     if (count($ids) >= 2500) break;
 }
-if (!$ids) epg_error(400, 'bad_ids');
+if ($mode === 'now') {
+    foreach ($nowChannels as $row) {
+        if (!is_array($row)) continue;
+        foreach ((array)($row['ids'] ?? array()) as $id) {
+            $id = trim((string)$id);
+            if ($id !== '' && preg_match('/^[A-Za-z0-9_.:-]{1,64}$/', $id)) $ids[$id] = true;
+        }
+    }
+}
+if (!$ids && !($mode === 'now' && $nowChannels)) epg_error(400, 'bad_ids');
 
-$names = epg_names_set($_POST['names'] ?? $_GET['names'] ?? '');
+$namesRaw = (string)($_POST['names'] ?? $_GET['names'] ?? '');
+if ($mode === 'now') {
+    foreach ($nowChannels as $row) if (is_array($row)) $namesRaw .= "\n" . (string)($row['name'] ?? '');
+}
+$names = epg_names_set($namesRaw);
 
 $profile = isset($dev['profile']) && is_array($dev['profile']) ? $dev['profile'] : array();
 $guide = epg_discover($profile);
@@ -937,6 +1035,29 @@ if ($db) {
     $srcAt = epg_db_src_at($db, $guide);
     $fresh = $srcAt > 0 && (time() - $srcAt < EPG_CACHE_TTL);
     $keysReady = epg_db_keys_ready($db, $guide);
+
+    if ($mode === 'now') {
+        $rows = $srcAt > 0 ? epg_db_now_rows($db, $guide, $nowChannels) : array();
+        if ($rows) {
+            if (!$fresh || !$keysReady) {
+                $lock = @fopen($lockFile, 'c');
+                if (!$lock || @flock($lock, LOCK_EX | LOCK_NB)) {
+                    epg_now_serve(array('channels' => $rows), function () use ($db, $guide, $ids, $names, $lock) {
+                        epg_db_ingest($db, $guide, $ids, $names);
+                        if ($lock) { @flock($lock, LOCK_UN); @fclose($lock); }
+                    });
+                }
+                if ($lock) fclose($lock);
+            }
+            epg_now_serve(array('channels' => $rows));
+        }
+        /* Первый запуск после установки портала: один раз прогреваем всю БД. */
+        $lock = @fopen($lockFile, 'c');
+        if ($lock) @flock($lock, LOCK_EX);
+        if (!$rows) epg_db_ingest($db, $guide, $ids, $names);
+        if ($lock) { @flock($lock, LOCK_UN); @fclose($lock); }
+        epg_now_serve(array('channels' => epg_db_now_rows($db, $guide, $nowChannels)));
+    }
 
     if ($srcAt > 0 && $fresh && $keysReady) {
         epg_db_serve(epg_db_output($db, $guide, $ids, $pastDays, $futureDays));
@@ -980,6 +1101,8 @@ if ($db) {
     }
     /* база недоступна/гид не скачался — ниже старый путь через файловый кэш */
 }
+
+if ($mode === 'now') epg_error(503, 'sqlite_required');
 
 /* ---------------- запасной путь: файловый кэш ---------------- */
 
