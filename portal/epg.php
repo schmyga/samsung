@@ -952,6 +952,70 @@ function epg_db_now_rows($db, $guide, $channels)
     return $out;
 }
 
+/* Компактный now/next из обычного файлового кэша. Это запасной путь для
+   дешёвых хостингов без PDO SQLite: приложение всё равно получает JSON,
+   а не большой XMLTV. */
+function epg_now_from_cache($file, $channels)
+{
+    $raw = @file_get_contents($file);
+    if ($raw === false || $raw === '') return array();
+    if (substr($raw, 0, 2) === "\x1f\x8b") {
+        $xml = @gzdecode($raw);
+        if ($xml === false) return array();
+    } else $xml = $raw;
+    unset($raw);
+
+    $byId = array();
+    $byName = array();
+    if (preg_match_all('/<channel\b[^>]*\bid="([^"]+)"[^>]*>[\s\S]*?<\/channel>/i', $xml, $cm)) {
+        foreach ($cm[0] as $i => $block) {
+            $id = epg_unesc($cm[1][$i]);
+            $icon = '';
+            if (preg_match('/<icon[^>]+src="([^"]+)"/i', $block, $im)) $icon = epg_unesc($im[1]);
+            $byId[$id] = array('icon' => $icon);
+            foreach (epg_channel_names($block) as $name) {
+                foreach (epg_name_keys($name) as $key) if (!isset($byName[$key])) $byName[$key] = $id;
+            }
+        }
+    }
+    $now = time();
+    $programmes = array();
+    if (preg_match_all('/<programme\b([^>]*)>([\s\S]*?)<\/programme>/i', $xml, $pm, PREG_SET_ORDER)) {
+        foreach ($pm as $m) {
+            if (!preg_match('/\bchannel="([^"]+)"/i', $m[1], $ci) ||
+                !preg_match('/\bstart="([^"]+)"/i', $m[1], $si) ||
+                !preg_match('/\bstop="([^"]+)"/i', $m[1], $ei)) continue;
+            $id = epg_unesc($ci[1]);
+            $start = epg_time($si[1]); $stop = epg_time($ei[1]);
+            if ($stop <= $now || $start > $now + 86400) continue;
+            $title = '';
+            if (preg_match('/<title[^>]*>([\s\S]*?)<\/title>/i', $m[2], $ti)) $title = epg_clean($ti[1], 300);
+            $programmes[$id][] = array('start' => $start, 'stop' => $stop, 'title' => $title);
+        }
+    }
+    unset($xml);
+
+    $out = array();
+    foreach ($channels as $row) {
+        if (!is_array($row)) continue;
+        $key = substr((string)($row['key'] ?? ''), 0, 160);
+        if ($key === '') continue;
+        $id = '';
+        foreach ((array)($row['ids'] ?? array()) as $candidate) {
+            $candidate = (string)$candidate;
+            if (isset($programmes[$candidate])) { $id = $candidate; break; }
+        }
+        if ($id === '') foreach (epg_name_keys((string)($row['name'] ?? '')) as $nk) {
+            if (isset($byName[$nk]) && isset($programmes[$byName[$nk]])) { $id = $byName[$nk]; break; }
+        }
+        if ($id === '') continue;
+        usort($programmes[$id], function ($a, $b) { return $a['start'] - $b['start']; });
+        $list = array_slice($programmes[$id], 0, 2);
+        $out[$key] = array('channel' => $id, 'icon' => (string)($byId[$id]['icon'] ?? ''), 'programmes' => $list);
+    }
+    return $out;
+}
+
 function epg_now_serve($data, $after = null)
 {
     $data['ok'] = true;
@@ -1102,8 +1166,6 @@ if ($db) {
     /* база недоступна/гид не скачался — ниже старый путь через файловый кэш */
 }
 
-if ($mode === 'now') epg_error(503, 'sqlite_required');
-
 /* ---------------- запасной путь: файловый кэш ---------------- */
 
 $idList = array_keys($ids);
@@ -1114,7 +1176,10 @@ $cacheFile = epg_cache_dir() . '/' . $cacheKey . '.xml.gz';
 $metaFile = $cacheFile . '.json';
 
 $fresh = is_file($cacheFile) && (time() - (int)@filemtime($cacheFile) < EPG_CACHE_TTL);
-if ($fresh) epg_serve($cacheFile);
+if ($fresh) {
+    if ($mode === 'now') epg_now_serve(array('channels' => epg_now_from_cache($cacheFile, $nowChannels), 'storage' => 'file'));
+    epg_serve($cacheFile);
+}
 
 if (mt_rand(1, 20) === 1) epg_prune();
 
@@ -1124,6 +1189,7 @@ if ($lock) @flock($lock, LOCK_EX);
 /* пока строили, кэш мог появиться */
 if (is_file($cacheFile) && (time() - (int)@filemtime($cacheFile) < EPG_CACHE_TTL)) {
     if ($lock) { @flock($lock, LOCK_UN); fclose($lock); }
+    if ($mode === 'now') epg_now_serve(array('channels' => epg_now_from_cache($cacheFile, $nowChannels), 'storage' => 'file'));
     epg_serve($cacheFile);
 }
 
@@ -1136,8 +1202,10 @@ if ($lock) { @flock($lock, LOCK_UN); fclose($lock); }
 if (!$ok) {
     /* старая версия кэша лучше, чем ничего */
     if (is_file($cacheFile) && time() - (int)@filemtime($cacheFile) < 2 * 86400) {
+        if ($mode === 'now') epg_now_serve(array('channels' => epg_now_from_cache($cacheFile, $nowChannels), 'storage' => 'file-stale'));
         epg_serve($cacheFile);
     }
     epg_error(502, 'build_failed');
 }
+if ($mode === 'now') epg_now_serve(array('channels' => epg_now_from_cache($cacheFile, $nowChannels), 'storage' => 'file'));
 epg_serve($cacheFile);
