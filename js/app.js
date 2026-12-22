@@ -531,32 +531,51 @@ var App = (function () {
         if (state.epgNowPending) return state.epgNowPending;
         var base = String(window.ANDROZON.portal || '').replace(/\/+$/, '');
         if (!base || !liveItems.length) return Promise.resolve(false);
-        var rows = [], ids = [], seen = {};
+
+        /* Каждый M3U сохраняет собственный источник. Запрашиваем группы
+           последовательно: Sharavoz и обычные листы никогда не попадают в
+           один SQLite guide, а старый Tizen не получает сетевой шторм. */
+        var groups = {}, order = [];
         for (var i = 0; i < liveItems.length; i++) {
-            var ch = liveItems[i], cids = [ch.epgId, ch.streamId, ch.id], clean = [];
-            for (var j = 0; j < cids.length; j++) {
-                var id = String(cids[j] || '');
-                if (!id || !/^[A-Za-z0-9_.:-]{1,64}$/.test(id)) continue;
-                clean.push(id);
-                if (!seen[id]) { seen[id] = true; ids.push(id); }
-            }
-            rows.push({ key: U.hash(channelKey(ch)), name: String(ch.name || '').substring(0, 120), ids: clean });
+            var ch = liveItems[i];
+            var source = String(ch.sourceUrl || '');
+            if (!groups[source]) { groups[source] = []; order.push(source); }
+            groups[source].push(ch);
         }
-        var body = U.encodeParams({
-            mode: 'now', mac: state.address.mac || '', id: state.address.id || '',
-            ids: ids.join(','), channels: JSON.stringify(rows)
-        });
-        state.epgNowPending = U.request(base + '/epg.php', {
-            method: 'POST', type: 'json', timeout: 180000,
-            headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: body
-        }).then(function (data) {
+        var merged = { ok: true, updated: Math.floor(Date.now() / 1000), channels: {} };
+        var pos = 0;
+        function next() {
+            if (pos >= order.length) return Promise.resolve(merged);
+            var source = order[pos++], items = groups[source], rows = [], ids = [], seen = {};
+            for (var n = 0; n < items.length; n++) {
+                var item = items[n], cids = [item.epgId, item.streamId, item.id], clean = [];
+                for (var j = 0; j < cids.length; j++) {
+                    var id = String(cids[j] || '');
+                    if (!id || !/^[A-Za-z0-9_.:-]{1,64}$/.test(id)) continue;
+                    clean.push(id);
+                    if (!seen[id]) { seen[id] = true; ids.push(id); }
+                }
+                rows.push({ key: U.hash(channelKey(item)), name: String(item.name || '').substring(0, 120), ids: clean });
+            }
+            var body = U.encodeParams({ mode: 'now', mac: state.address.mac || '', id: state.address.id || '',
+                source: source, ids: ids.join(','), channels: JSON.stringify(rows) });
+            return U.request(base + '/epg.php', {
+                method: 'POST', type: 'json', timeout: 180000,
+                headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: body
+            }).then(function (data) {
+                if (data && data.ok && data.channels) {
+                    for (var key in data.channels) if (Object.prototype.hasOwnProperty.call(data.channels, key)) {
+                        merged.channels[key] = data.channels[key];
+                    }
+                    if (data.updated) merged.updated = Math.max(merged.updated, Number(data.updated));
+                }
+            }, function () {}).then(next);
+        }
+        state.epgNowPending = next().then(function (data) {
             state.epgNowPending = null;
             state.epgNowReady = true;
-            if (data && data.ok) {
-                U.storageSet(epgNowStorageKey(), data);
-                return applyEpgNow(data, liveItems);
-            }
-            return false;
+            U.storageSet(epgNowStorageKey(), data);
+            return applyEpgNow(data, liveItems);
         }, function () {
             state.epgNowPending = null;
             state.epgNowReady = true;
@@ -1473,7 +1492,7 @@ var App = (function () {
 
     function channelKey(ch) {
         var pid = state.profile ? profileId(state.profile) : '';
-        return pid + ':' + (ch.epgUrl || '') + ':' + (ch.epgId || ch.id);
+        return pid + ':' + (ch.sourceUrl || '') + ':' + (ch.epgUrl || '') + ':' + (ch.epgId || ch.id);
     }
 
     /* Адрес XMLTV: сначала из плейлиста/профиля, затем встроенный у провайдера
@@ -1662,6 +1681,7 @@ var App = (function () {
                     body: U.encodeParams({
                         mac: addr.mac || '',
                         id: addr.id || '',
+                        source: ch.sourceUrl || '',
                         ids: singleIds,
                         names: String(ch.name || '').replace(/[\r\n]+/g, ' ').substring(0, 120),
                         past: 1,
@@ -1752,6 +1772,7 @@ var App = (function () {
                 body: U.encodeParams({
                     mac: addr.mac || '',
                     id: addr.id || '',
+                    source: ch.sourceUrl || '',
                     ids: ids.join(','),
                     names: String(ch.name || '').replace(/[\r\n]+/g, ' ').substring(0, 120),
                     past: 14,
@@ -1841,6 +1862,7 @@ var App = (function () {
                 body: U.encodeParams({
                     mac: addr.mac || '',
                     id: addr.id || '',
+                    source: batch[0] ? (batch[0].sourceUrl || '') : '',
                     ids: idsParam,
                     names: epgNamesParam(batch),
                     past: 1,

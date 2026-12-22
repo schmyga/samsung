@@ -647,6 +647,7 @@ var API = (function () {
                     it.id = 'p' + r + '-' + it.rawId;
                     it.num = channels.length + 1;
                     it.epgUrl = res.epgUrl || '';
+                    it.sourceUrl = res.sourceUrl || '';
                     it.list = res.name || '';
                     channels.push(it);
                     if (!catMap[it.cat]) {
@@ -686,7 +687,7 @@ var API = (function () {
     M3U.prototype.loadList = function (list, timeout) {
         var p = U.request(list.url, { type: 'text', timeout: timeout || 30000 }).then(function (text) {
             var parsed = parseM3U(text, false, list.url);
-            return { items: parsed.items, epgUrl: parsed.epgUrl, name: list.name || '' };
+            return { items: parsed.items, epgUrl: parsed.epgUrl, name: list.name || '', sourceUrl: list.url };
         });
         if (this.lists.length > 1) p = p.catch(function () { return null; });
         return p;

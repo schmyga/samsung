@@ -279,7 +279,7 @@ function epg_url_from_text($text)
 /* Sharavoz всегда использует свой EPG из настройки провайдера. Все остальные
    профили используют общий EPG портала. Так базы разных поставщиков не
    смешиваются даже после смены плейлиста на уже зарегистрированном ТВ. */
-function epg_discover($p)
+function epg_discover($p, $requestedSource = '')
 {
     $s = settings_load();
     $lists = array();
@@ -292,16 +292,31 @@ function epg_discover($p)
     if (!$lists && trim((string)($p['liveUrl'] ?? '')) !== '') {
         $lists[] = trim((string)$p['liveUrl']);
     }
-    $first = $lists ? $lists[0] : '';
-    $providerId = strtolower(trim((string)($p['provider'] ?? '')));
-    $legacySharavoz = $first !== '' &&
-        preg_match('~^https?://(?:[^/]+\.)?link-pile\.ch/iptv/p/([^/]+)/~i', $first, $sm);
-    $isSharavoz = $providerId === 'sharavoz' || $legacySharavoz;
+    $source = trim((string)$requestedSource);
+    /* Клиент может выбрать только один из плейлистов своего профиля. Так
+       несколько M3U не смешиваются и параметр нельзя использовать как SSRF. */
+    if ($source === '' || !in_array($source, $lists, true)) $source = $lists ? $lists[0] : '';
+
+    /* Всегда сначала уважаем url-tvg/x-tvg-url самого выбранного M3U. */
+    if ($source !== '' && preg_match('~^https?://~i', $source)) {
+        $u = epg_url_from_text(epg_http_prefix($source));
+        if ($u !== '') return $u;
+        $sib = preg_replace('~/[^/?]*(?:\?[^#]*)?$~', '/vod.m3u8', $source);
+        if ($sib && $sib !== $source) {
+            $u = epg_url_from_text(epg_http_prefix($sib));
+            if ($u !== '') return $u;
+        }
+    }
+
+    $legacySharavoz = $source !== '' &&
+        preg_match('~^https?://(?:[^/]+\.)?link-pile\.ch/iptv/p/([^/]+)/~i', $source, $sm);
+    /* Даже если профиль помечен Sharavoz, его дополнительные обычные M3U
+       не должны получать Sharavoz EPG. Решает URL конкретного плейлиста. */
+    $isSharavoz = (bool)$legacySharavoz;
 
     if ($isSharavoz) {
-        /* Новые профили хранят id/key, а у старых ключ извлекаем из URL.
-           Поэтому изменение Sharavoz EPG в админке действует и на уже
-           зарегистрированные телевизоры. */
+        /* Если заголовок Sharavoz не содержит EPG, используем только шаблон
+           Sharavoz, настроенный владельцем портала. */
         if (function_exists('providers_load') && function_exists('provider_apply')) {
             $providers = providers_load();
             if (!empty($providers['sharavoz']['epg'])) {
@@ -315,21 +330,13 @@ function epg_discover($p)
         $u = trim((string)($p['epgUrl'] ?? ''));
         if ($u !== '' && preg_match('~^https?://~i', $u)) return $u;
     } else {
+        /* Обычный M3U без собственного гида получает общий резервный EPG. */
         $u = trim((string)($s['epg_url'] ?? ''));
-        /* Заданный владельцем общий гайд для всех источников, кроме Sharavoz. */
         if ($u === '') $u = 'http://epg.one/pp.xml.gz';
         if (preg_match('~^https?://~i', $u)) return $u;
     }
 
-    if ($first !== '' && preg_match('~^https?://~i', $first)) {
-        $u = epg_url_from_text(epg_http_prefix($first));
-        if ($u !== '') return $u;
-        $sib = preg_replace('~/[^/?]*(?:\?[^#]*)?$~', '/vod.m3u8', $first);
-        if ($sib && $sib !== $first) {
-            $u = epg_url_from_text(epg_http_prefix($sib));
-            if ($u !== '') return $u;
-        }
-    }
+    $first = $source;
     if (($p['kind'] ?? '') !== 'm3u') {
         $host = trim((string)($p['host'] ?? ''));
         $user = trim((string)($p['user'] ?? ''));
@@ -1084,7 +1091,8 @@ if ($mode === 'now') {
 $names = epg_names_set($namesRaw);
 
 $profile = isset($dev['profile']) && is_array($dev['profile']) ? $dev['profile'] : array();
-$guide = epg_discover($profile);
+$source = trim((string)($_POST['source'] ?? $_GET['source'] ?? ''));
+$guide = epg_discover($profile, $source);
 if ($guide === '') epg_error(404, 'no_guide');
 
 $pastDays = epg_past_days($ids, $_POST['past'] ?? $_GET['past'] ?? null);
