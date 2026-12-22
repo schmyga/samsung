@@ -550,13 +550,35 @@ var App = (function () {
             if (!groups[source]) { groups[source] = []; order.push(source); }
             groups[source].push(ch);
         }
+        /* Большие листы (2000–3000 каналов) режем на стабильные пакеты.
+           Каждый пакет получает отдельный маленький snapshot и cron recipe. */
+        var batches = [], groupIds = {};
+        for (var oi = 0; oi < order.length; oi++) {
+            var grouped = groups[order[oi]], allSeen = {}, allIds = [];
+            for (var gi = 0; gi < grouped.length; gi++) {
+                var gc = [grouped[gi].epgId, grouped[gi].streamId];
+                for (var gx = 0; gx < gc.length; gx++) {
+                    var gv = String(gc[gx] || '');
+                    if (gv && /^[A-Za-z0-9_.:-]{1,64}$/.test(gv) && !allSeen[gv]) {
+                        allSeen[gv] = true; allIds.push(gv);
+                    }
+                }
+            }
+            groupIds[order[oi]] = allIds.join(',');
+            for (var at = 0; at < grouped.length; at += 400) {
+                batches.push({ source: order[oi], items: grouped.slice(at, at + 400) });
+            }
+        }
         var merged = { ok: true, updated: Math.floor(Date.now() / 1000), channels: {} };
         var pos = 0;
         function next() {
-            if (pos >= order.length) return Promise.resolve(merged);
-            var source = order[pos++], items = groups[source], rows = [], ids = [], seen = {};
+            if (pos >= batches.length) return Promise.resolve(merged);
+            var batch = batches[pos++], source = batch.source, items = batch.items;
+            var rows = [], ids = [], seen = {};
             for (var n = 0; n < items.length; n++) {
-                var item = items[n], cids = [item.epgId, item.streamId, item.id], clean = [];
+                /* item.id вида p0-i123 — внутренний индекс приложения, не
+                   tvg-id. В XMLTV его нет, поэтому не отправляем на сервер. */
+                var item = items[n], cids = [item.epgId, item.streamId], clean = [];
                 for (var j = 0; j < cids.length; j++) {
                     var id = String(cids[j] || '');
                     if (!id || !/^[A-Za-z0-9_.:-]{1,64}$/.test(id)) continue;
@@ -566,7 +588,7 @@ var App = (function () {
                 rows.push({ key: U.hash(channelKey(item)), name: String(item.name || '').substring(0, 120), ids: clean });
             }
             var body = U.encodeParams({ mode: 'now', mac: state.address.mac || '', id: state.address.id || '',
-                source: source, ids: ids.join(','), channels: JSON.stringify(rows) });
+                source: source, ids: groupIds[source] || ids.join(','), channels: JSON.stringify(rows) });
             return U.request(base + '/epg.php', {
                 method: 'POST', type: 'json', timeout: 180000,
                 headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: body
@@ -577,12 +599,12 @@ var App = (function () {
                         merged.channels[key] = data.channels[key];
                         matched++;
                     }
-                    if (U.log) U.log('I', 'epg', 'compact group ' + pos + '/' + order.length +
+                    if (U.log) U.log('I', 'epg', 'compact batch ' + pos + '/' + batches.length +
                         ' · channels=' + items.length + ' · matched=' + matched);
                     if (data.updated) merged.updated = Math.max(merged.updated, Number(data.updated));
                 }
             }, function (err) {
-                if (U.log) U.log('E', 'epg', 'compact group ' + pos + '/' + order.length +
+                if (U.log) U.log('E', 'epg', 'compact batch ' + pos + '/' + batches.length +
                     ' failed · ' + String(err && err.message || err || 'error'));
             }).then(next);
         }

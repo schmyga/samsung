@@ -668,7 +668,7 @@ function epg_db_expand_ids($db, $guide, &$ids, $keys)
                 $ch = (string)$row['ch'];
                 if ($ch === '' || !preg_match('/^[A-Za-z0-9_.:-]{1,64}$/', $ch)) continue;
                 $ids[$ch] = true;
-                if (count($ids) >= 2500) return;
+                if (count($ids) >= 5000) return;
             }
         } catch (Exception $e) {}
     }
@@ -708,12 +708,21 @@ function epg_db_has($db, $guide, $ids)
 
 function epg_db_prune($db)
 {
-    if (mt_rand(1, 10) !== 1) return;
+    $cron = defined('ANDROZON_EPG_CRON') && ANDROZON_EPG_CRON;
+    if (!$cron && mt_rand(1, 10) !== 1) return;
     $now = time();
+    $oldSource = $now - 30 * 86400;
     try {
+        /* Жёсткое окно не позволяет новой базе снова вырасти до гигабайтов. */
         $db->prepare('DELETE FROM prog WHERE sp < ? OR st > ?')
-            ->execute(array($now - EPG_KEEP_PAST - 2 * 86400, $now + EPG_KEEP_FUTURE + 3 * 86400));
-        $db->prepare('DELETE FROM src WHERE at < ?')->execute(array($now - 30 * 86400));
+            ->execute(array($now - EPG_KEEP_PAST - 86400, $now + EPG_KEEP_FUTURE + 86400));
+        foreach (array('prog', 'chan', 'chan_name', 'chan_key') as $table) {
+            $db->prepare('DELETE FROM ' . $table . ' WHERE guide IN (SELECT guide FROM src WHERE at < ?)')
+                ->execute(array($oldSource));
+        }
+        $db->prepare('DELETE FROM src WHERE at < ?')->execute(array($oldSource));
+        $db->exec('PRAGMA wal_checkpoint(TRUNCATE)');
+        $db->exec('PRAGMA optimize');
     } catch (Exception $e) {}
 }
 
@@ -1077,7 +1086,7 @@ foreach ($parts as $part) {
     $id = trim($part);
     if ($id === '' || !preg_match('/^[A-Za-z0-9_.:-]{1,64}$/', $id)) continue;
     $ids[$id] = true;
-    if (count($ids) >= 2500) break;
+    if (count($ids) >= 5000) break;
 }
 if ($mode === 'now') {
     foreach ($nowChannels as $row) {
@@ -1103,7 +1112,9 @@ if ($mode === 'now') {
     $snapDir = data_dir() . '/epg-snapshots';
     $reqDir = $snapDir . '/requests';
     if (!is_dir($reqDir)) @mkdir($reqDir, 0775, true);
-    $snapshotKey = md5(($mac ?: $devId) . '|' . $source . '|' . (string)($_POST['channels'] ?? ''));
+    /* Одинаковый плейлист/пакет делит один статический снимок между всеми
+       телевизорами — 1000 клиентов не создают 1000 копий и обработок. */
+    $snapshotKey = md5($source . '|' . (string)($_POST['channels'] ?? ''));
     $snapshotFile = $snapDir . '/' . $snapshotKey . '.json';
     $GLOBALS['EPG_NOW_SNAPSHOT_FILE'] = $snapshotFile;
     $forceRefresh = defined('ANDROZON_EPG_CRON') && ANDROZON_EPG_CRON;
