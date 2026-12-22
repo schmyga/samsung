@@ -23,7 +23,7 @@ require __DIR__ . '/lib.php';
 
 /* Программа накапливается на сервере: провайдер отдаёт 1–2 дня истории,
    а нам нужен архив на 14 дней. Ближайшие дни обновляем раз в 6 часов. */
-define('EPG_KEEP_PAST', 14 * 86400);
+define('EPG_KEEP_PAST', 7 * 86400);
 define('EPG_KEEP_FUTURE', 3 * 86400);
 define('EPG_DAY_DEFAULT', 2);
 define('EPG_DAY_DEEP', 14);
@@ -739,7 +739,9 @@ function epg_db_ingest($db, $guide, &$ids, $names = array())
     $from = $now - EPG_KEEP_PAST;
     $to = $now + EPG_KEEP_FUTURE;
     $kept = 0;
-    $allIds = null; /* сохраняем все каналы гида, чтобы не качать гайд заново на каждый канал */
+    /* Не индексируем весь многогигабайтный гид. После блока <channel> ids уже
+       дополнены совпадениями по имени, поэтому сохраняем программы только
+       каналов данного плейлиста. Это удерживает Hostinger в лимитах CPU/RAM. */
 
     try {
         $db->beginTransaction();
@@ -802,7 +804,7 @@ function epg_db_ingest($db, $guide, &$ids, $names = array())
                         if ($xml !== '') $stmtC->execute(array($guide, $cid, $xml));
                     }
                 } else {
-                    $pdata = epg_programme_data($block, $allIds, $from, $to);
+                    $pdata = epg_programme_data($block, $ids, $from, $to);
                     if ($pdata) {
                         $stmtP->execute(array($guide, $pdata['ch'], $pdata['st'],
                             $pdata['sp'], $pdata['title'], $pdata['descr']));

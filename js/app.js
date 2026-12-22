@@ -486,11 +486,19 @@ var App = (function () {
        каналов: ждать программу и каталоги перед включением эфира нельзя,
        телевизор и без этого показывает картинку. */
     var BOOT_MIN = 6600;
+    var BOOT_MAX = 10000;
 
     function bootReady(cb) {
         var elapsed = UI.bootElapsed ? UI.bootElapsed() : 0;
         if (!elapsed) { setTimeout(cb, 0); return; }
-        setTimeout(cb, Math.max(0, BOOT_MIN - elapsed));
+        setTimeout(function finishWhenWarm() {
+            var nowElapsed = UI.bootElapsed ? UI.bootElapsed() : BOOT_MAX;
+            if (state.epgNowPending && nowElapsed < BOOT_MAX) {
+                setTimeout(finishWhenWarm, Math.min(250, BOOT_MAX - nowElapsed));
+                return;
+            }
+            cb();
+        }, Math.max(0, BOOT_MIN - elapsed));
     }
 
     /* Прогреваем программу и логотипы первых каналов ещё на заставке:
@@ -564,12 +572,19 @@ var App = (function () {
                 headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: body
             }).then(function (data) {
                 if (data && data.ok && data.channels) {
+                    var matched = 0;
                     for (var key in data.channels) if (Object.prototype.hasOwnProperty.call(data.channels, key)) {
                         merged.channels[key] = data.channels[key];
+                        matched++;
                     }
+                    if (U.log) U.log('I', 'epg', 'compact group ' + pos + '/' + order.length +
+                        ' · channels=' + items.length + ' · matched=' + matched);
                     if (data.updated) merged.updated = Math.max(merged.updated, Number(data.updated));
                 }
-            }, function () {}).then(next);
+            }, function (err) {
+                if (U.log) U.log('E', 'epg', 'compact group ' + pos + '/' + order.length +
+                    ' failed · ' + String(err && err.message || err || 'error'));
+            }).then(next);
         }
         state.epgNowPending = next().then(function (data) {
             state.epgNowPending = null;
@@ -1338,6 +1353,8 @@ var App = (function () {
         state.epgDeepCache = {};
         state.epgDeepPending = {};
         state.epgBad = {};
+        state.epgNowPending = null;
+        state.epgNowReady = false;
         state.liveCtx = null;
         logoP = null;
         EPG.clearCache();
@@ -1610,6 +1627,15 @@ var App = (function () {
         var cached = state.epgCache[key];
         if (cached && Date.now() - cached.at < 25 * 60000) return Promise.resolve(cached.list);
         if (state.epgPending[key]) return state.epgPending[key];
+
+        /* Списку каналов служит единый compact now/next. Пока он прогревается
+           и после его ответа не запускаем сотни поштучных XMLTV fallback.
+           Полный архив остаётся доступен отдельно через epgDeepFor(). */
+        if (epgProxyUrl() && ((state.provider && state.provider.kind === 'm3u') ||
+            state.epgNowPending || state.epgNowReady)) {
+            state.epgCache[key] = { at: Date.now(), list: [] };
+            return Promise.resolve([]);
+        }
 
         var xtream = !!(state.provider && state.provider.kind === 'xtream');
         var direct = xmltvUrlFor(ch);
