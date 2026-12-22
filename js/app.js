@@ -512,7 +512,7 @@ var App = (function () {
 
     function applyEpgNow(data, liveItems) {
         if (!data || !data.channels) return false;
-        if (data.updated && Date.now() - Number(data.updated) * 1000 > 3 * 86400000) return false;
+        if (data.updated && Date.now() - Number(data.updated) * 1000 > 14 * 86400000) return false;
         var changed = false;
         for (var i = 0; i < liveItems.length; i++) {
             var ch = liveItems[i];

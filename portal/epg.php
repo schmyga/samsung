@@ -1028,7 +1028,11 @@ function epg_now_from_cache($file, $channels)
 function epg_now_serve($data, $after = null)
 {
     $data['ok'] = true;
-    $data['updated'] = time();
+    if (empty($data['updated'])) $data['updated'] = time();
+    /* Успешный compact-ответ становится статическим снимком. Телевизоры
+       получают его мгновенно даже при временно недоступном XMLTV. */
+    $snapshot = $GLOBALS['EPG_NOW_SNAPSHOT_FILE'] ?? '';
+    if ($snapshot !== '' && !empty($data['channels'])) json_write($snapshot, $data);
     $raw = json_encode($data, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
     header('Content-Type: application/json; charset=utf-8');
     header('Cache-Control: no-store, max-age=0');
@@ -1094,6 +1098,31 @@ $names = epg_names_set($namesRaw);
 
 $profile = isset($dev['profile']) && is_array($dev['profile']) ? $dev['profile'] : array();
 $source = trim((string)($_POST['source'] ?? $_GET['source'] ?? ''));
+
+if ($mode === 'now') {
+    $snapDir = data_dir() . '/epg-snapshots';
+    $reqDir = $snapDir . '/requests';
+    if (!is_dir($reqDir)) @mkdir($reqDir, 0775, true);
+    $snapshotKey = md5(($mac ?: $devId) . '|' . $source . '|' . (string)($_POST['channels'] ?? ''));
+    $snapshotFile = $snapDir . '/' . $snapshotKey . '.json';
+    $GLOBALS['EPG_NOW_SNAPSHOT_FILE'] = $snapshotFile;
+    $forceRefresh = defined('ANDROZON_EPG_CRON') && ANDROZON_EPG_CRON;
+    if (!$forceRefresh && is_file($snapshotFile)) {
+        $saved = json_read($snapshotFile, array());
+        /* При сбое провайдера до 14 суток сохраняем последний успешный EPG. */
+        if (!empty($saved['channels']) && time() - (int)($saved['updated'] ?? 0) < 14 * 86400) {
+            epg_now_serve($saved);
+        }
+    }
+    if (!$forceRefresh) {
+        json_write($reqDir . '/' . $snapshotKey . '.json', array(
+            'mac' => $mac, 'id' => $devId, 'source' => $source,
+            'ids' => (string)($_POST['ids'] ?? ''),
+            'channels' => (string)($_POST['channels'] ?? '')
+        ));
+    }
+}
+
 $guide = epg_discover($profile, $source);
 if ($guide === '') epg_error(404, 'no_guide');
 
@@ -1111,6 +1140,18 @@ if ($db) {
     $keysReady = epg_db_keys_ready($db, $guide);
 
     if ($mode === 'now') {
+        if (!empty($forceRefresh)) {
+            /* Первый record данного guide обновляет XMLTV; остальные устройства
+               используют уже свежую общую SQLite-базу и лишь пишут свой снимок. */
+            if ($srcAt <= 0 || time() - $srcAt > 20 * 3600) {
+                $cronLock = @fopen($lockFile, 'c');
+                if ($cronLock) @flock($cronLock, LOCK_EX);
+                $again = epg_db_src_at($db, $guide);
+                if ($again <= 0 || time() - $again > 20 * 3600) epg_db_ingest($db, $guide, $ids, $names);
+                if ($cronLock) { @flock($cronLock, LOCK_UN); @fclose($cronLock); }
+            }
+            epg_now_serve(array('channels' => epg_db_now_rows($db, $guide, $nowChannels), 'storage' => 'snapshot-cron'));
+        }
         $rows = $srcAt > 0 ? epg_db_now_rows($db, $guide, $nowChannels) : array();
         if ($rows) {
             if (!$fresh || !$keysReady) {
