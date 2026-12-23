@@ -280,6 +280,9 @@ var UI = (function () {
 
     function loading(msg) {
         qs('#loading-msg').textContent = msg || T('boot.starting');
+        /* Browse и player имеют собственные stacking contexts; без явного
+           слоя загрузка видеотеки шла за пустым экраном незаметно. */
+        qs('#ov-loading').style.zIndex = '78';
         qs('#ov-loading').classList.remove('hidden');
     }
 
@@ -790,6 +793,8 @@ var UI = (function () {
                 app().ensureCat(S.tab, cat.id).then(function () {
                     S.catLoading = false;
                     loadingStop();
+                    if (U.log) U.log('I', 'vod', S.tab + ' category loaded · ' + cat.name +
+                        ' · items=' + ((app().items(S.tab) || []).length));
                     applyFilter(true);
                     if (!overlayOpen()) focusZone();
                 }, function () {
@@ -819,7 +824,13 @@ var UI = (function () {
         } else {
             S.view = [];
             for (var i = 0; i < all.length; i++) {
-                if (all[i].cat === cat.id) S.view.push(all[i]);
+                if (String(all[i].cat) === String(cat.id)) S.view.push(all[i]);
+            }
+            /* Некоторые Media24-серверы возвращают category_id другого типа
+               или без него. После успешной загрузки всё равно показываем
+               полученные карточки вместо пустой видеотеки. */
+            if (!S.view.length && all.length && app().catReady && app().catReady(S.tab, cat.id)) {
+                S.view = all.slice();
             }
             /* провайдер добавляет свежее в начало страницы, но при подгрузке
                новых страниц порядок сбивается — свежие всегда держим сверху */

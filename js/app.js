@@ -527,6 +527,10 @@ var App = (function () {
                     title: String(p.title || ''), desc: '' });
             }
             state.epgCache[channelKey(ch)] = { at: Date.now(), list: list };
+            /* Храним now/next и на самом объекте: UI использует его даже если
+               составной ключ изменился после асинхронного объединения списков. */
+            ch.compactEpg = list;
+            ch.compactEpgAt = Date.now();
             if (!ch.icon && row.icon) ch.icon = row.icon;
             changed = true;
             applied++;
@@ -1606,6 +1610,10 @@ var App = (function () {
 
     function epgFor(ch) {
         if (!ch) return Promise.resolve([]);
+        if (ch.compactEpg && ch.compactEpg.length &&
+            Date.now() - Number(ch.compactEpgAt || 0) < 25 * 60000) {
+            return Promise.resolve(ch.compactEpg);
+        }
         var key = channelKey(ch);
         var cached = state.epgCache[key];
         if (cached && Date.now() - cached.at < 25 * 60000) return Promise.resolve(cached.list);
@@ -3358,6 +3366,8 @@ var App = (function () {
         epgFor: epgFor,
         epgCached: function (ch) {
             if (!ch) return null;
+            if (ch.compactEpg && ch.compactEpg.length &&
+                Date.now() - Number(ch.compactEpgAt || 0) < EPG_TTL) return ch.compactEpg;
             var key = channelKey(ch);
             var hit = state.epgCache[key];
             if (hit && hit.list && hit.list.length && Date.now() - hit.at < EPG_TTL) return hit.list;
