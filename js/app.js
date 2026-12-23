@@ -535,60 +535,6 @@ var App = (function () {
         return changed;
     }
 
-    function sharavozDirectGuide(liveItems) {
-        if (!liveItems.length) return '';
-        var guide = String(liveItems[0].epgUrl || '');
-        if (!guide) return '';
-        for (var i = 0; i < liveItems.length; i++) {
-            if (!/link-pile\.ch\/iptv\/p\//i.test(String(liveItems[i].sourceUrl || '')) ||
-                String(liveItems[i].epgUrl || '') !== guide) return '';
-        }
-        return guide;
-    }
-
-    /* Sharavoz уже даёт точные tvg-id, tvg-logo и tvg-url. Один раз читаем
-       его XMLTV напрямую, сохраняем компактный now/next на телевизоре и до
-       следующего суточного обновления вообще не обращаемся к порталу. */
-    function refreshSharavozDirect(liveItems, guide) {
-        if (state.epgNowPending) return state.epgNowPending;
-        var cached = U.storageGet(epgNowStorageKey(), null);
-        if (cached && cached.updated && Date.now() - Number(cached.updated) * 1000 < 24 * 3600000) {
-            state.epgNowReady = true;
-            return Promise.resolve(applyEpgNow(cached, liveItems));
-        }
-        state.epgNowPending = EPG.load(guide, {
-            key: 'sharavoz-direct', want: liveItems, timeout: 120000, maxBytes: 67108864
-        }).then(function (map) {
-            var data = { ok: true, updated: Math.floor(Date.now() / 1000), channels: {} };
-            var now = Date.now(), matched = 0;
-            for (var i = 0; i < liveItems.length; i++) {
-                var ch = liveItems[i];
-                var list = EPG.forChannel(map, ch.epgId, ch.name, true);
-                var compact = [];
-                for (var j = 0; j < list.length && compact.length < 2; j++) {
-                    var p = list[j];
-                    if (p.stop <= now) continue;
-                    compact.push({ start: Math.floor(p.start / 1000), stop: Math.floor(p.stop / 1000), title: p.title || '' });
-                }
-                if (compact.length) {
-                    data.channels[U.hash(channelKey(ch))] = { channel: String(ch.epgId || ''), icon: '', programmes: compact };
-                    matched++;
-                }
-            }
-            U.storageSet(epgNowStorageKey(), data);
-            if (U.log) U.log('I', 'epg', 'Sharavoz direct · channels=' + liveItems.length + ' · matched=' + matched);
-            state.epgNowPending = null;
-            state.epgNowReady = true;
-            return applyEpgNow(data, liveItems);
-        }, function (err) {
-            if (U.log) U.log('E', 'epg', 'Sharavoz direct failed · ' + String(err && err.message || err || 'error'));
-            state.epgNowPending = null;
-            state.epgNowReady = true;
-            return applyEpgNow(cached, liveItems);
-        });
-        return state.epgNowPending;
-    }
-
     function refreshEpgNow(liveItems) {
         if (state.epgNowPending) return state.epgNowPending;
         var base = String(window.ANDROZON.portal || '').replace(/\/+$/, '');
@@ -623,7 +569,14 @@ var App = (function () {
                 batches.push({ source: order[oi], items: grouped.slice(at, at + 400) });
             }
         }
-        var merged = { ok: true, updated: Math.floor(Date.now() / 1000), channels: {} };
+        /* Cold server miss не стирает последний рабочий локальный EPG. */
+        var previous = U.storageGet(epgNowStorageKey(), null);
+        var merged = { ok: true, updated: previous && previous.updated || Math.floor(Date.now() / 1000), channels: {} };
+        if (previous && previous.channels) {
+            for (var oldKey in previous.channels) if (Object.prototype.hasOwnProperty.call(previous.channels, oldKey)) {
+                merged.channels[oldKey] = previous.channels[oldKey];
+            }
+        }
         var pos = 0;
         function next() {
             if (pos >= batches.length) return Promise.resolve(merged);
@@ -654,7 +607,8 @@ var App = (function () {
                         matched++;
                     }
                     if (U.log) U.log('I', 'epg', 'compact batch ' + pos + '/' + batches.length +
-                        ' · channels=' + items.length + ' · matched=' + matched);
+                        ' · channels=' + items.length + ' · matched=' + matched +
+                        ' · ' + String(data.storage || 'live'));
                     if (data.updated) merged.updated = Math.max(merged.updated, Number(data.updated));
                 }
             }, function (err) {
@@ -679,22 +633,17 @@ var App = (function () {
         if (epgWarmP) return epgWarmP;
         var liveItems = (state.data.live && state.data.live.items) || [];
         if (!liveItems.length) return Promise.resolve();
-        var provider = state.provider;
+        /* При старте не запускаем второй полный EPG-проход. Compact snapshot
+           уже содержит now/next, а архив грузится только по выбранному каналу. */
         loadGuideLogos();
-        scheduleLiveEpg(provider);
         preloadLogos(liveItems.slice(0, 20));
         /* Сначала мгновенно применяем последний компактный снимок. Обновление
            всех каналов идёт одним серверным запросом и никогда не держит заставку. */
         applyEpgNow(U.storageGet(epgNowStorageKey(), null), liveItems);
-        var sharavozGuide = sharavozDirectGuide(liveItems);
-        epgWarmP = Promise.resolve().then(function () {
-            if (sharavozGuide) {
-                refreshSharavozDirect(liveItems, sharavozGuide); /* напрямую, без сайта */
-                return;
-            }
-            return ensureAddress().catch(function () {}).then(function () {
-                refreshEpgNow(liveItems); /* остальные M3U пока через snapshots */
-            });
+        epgWarmP = ensureAddress().catch(function () {}).then(function () {
+            /* Включая Sharavoz: телевизор никогда не скачивает большой XMLTV,
+               а получает только заранее построенные компактные snapshots. */
+            refreshEpgNow(liveItems);
         }).catch(function () {
         }).then(function () {
             epgWarmP = null;
@@ -1848,16 +1797,8 @@ var App = (function () {
     function epgDeepFor(ch) {
         if (!ch) return Promise.resolve([]);
         var key = channelKey(ch);
-        if (/link-pile\.ch\/iptv\/p\//i.test(String(ch.sourceUrl || '')) && ch.epgUrl) {
-            var directHit = state.epgDeepCache[key];
-            if (directHit && Date.now() - directHit.at < EPG_DEEP_TTL) return Promise.resolve(directHit.list);
-            return EPG.load(ch.epgUrl, { key: 'sharavoz-direct', want: (state.data.live && state.data.live.items) || [],
-                timeout: 120000, maxBytes: 67108864 }).then(function (map) {
-                var list = EPG.forChannel(map, ch.epgId, ch.name, true);
-                state.epgDeepCache[key] = { at: Date.now(), list: list };
-                return list;
-            }, function () { return []; });
-        }
+        /* Архив Sharavoz тоже идёт через готовый серверный индекс одного
+           tvg-id; большой guide.xml на Tizen не загружается никогда. */
         var proxy = epgProxyUrl();
         if (!proxy) return epgFor(ch);
         var hit = state.epgDeepCache[key];

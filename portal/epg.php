@@ -243,7 +243,7 @@ function epg_http_prefix($url, $bytes = 65536, $timeout = 15)
     return $out;
 }
 
-function epg_download($url, $timeout = 150, $maxBytes = 83886080)
+function epg_download($url, $timeout = 300, $maxBytes = 536870912)
 {
     $dir = epg_cache_dir();
     $tmp = @tempnam($dir, 'dl');
@@ -260,9 +260,11 @@ function epg_download($url, $timeout = 150, $maxBytes = 83886080)
         $total += strlen($chunk);
         if ($total > $maxBytes) break;
     }
+    $tooLarge = $total > $maxBytes;
     fclose($in);
     fclose($out);
-    if ($total < 200) { @unlink($tmp); return false; }
+    /* Никогда не индексируем обрезанный XMLTV как будто он полноценный. */
+    if ($tooLarge || $total < 200) { @unlink($tmp); return false; }
     return $tmp;
 }
 
@@ -1151,6 +1153,7 @@ if ($db) {
     $keysReady = epg_db_keys_ready($db, $guide);
 
     if ($mode === 'now') {
+        $isSharavozSource = (bool)preg_match('~^https?://(?:[^/]+\.)?link-pile\.ch/iptv/p/~i', $source);
         if (!empty($forceRefresh)) {
             /* Первый record данного guide обновляет XMLTV; остальные устройства
                используют уже свежую общую SQLite-базу и лишь пишут свой снимок. */
@@ -1177,7 +1180,28 @@ if ($db) {
             }
             epg_now_serve(array('channels' => $rows));
         }
-        /* Первый запуск после установки портала: один раз прогреваем всю БД. */
+        /* На телевизоре Sharavoz никогда не ждём скачивания 100+ MB XMLTV.
+           Пустой cold miss возвращается сразу, а PHP продолжает один общий
+           прогрев после закрытия ответа. Следующие клиенты используют SQLite. */
+        if ($isSharavozSource && empty($forceRefresh)) {
+            $lock = @fopen($lockFile, 'c');
+            if ($lock && @flock($lock, LOCK_EX | LOCK_NB)) {
+                epg_now_serve(array('channels' => array(), 'storage' => 'snapshot-miss'),
+                    function () use ($db, $guide, $ids, $names, $nowChannels, $snapshotFile, $lock) {
+                        if (epg_db_ingest($db, $guide, $ids, $names)) {
+                            $ready = array('ok' => true, 'updated' => time(),
+                                'storage' => 'snapshot-built',
+                                'channels' => epg_db_now_rows($db, $guide, $nowChannels));
+                            if (!empty($ready['channels'])) json_write($snapshotFile, $ready);
+                        }
+                        @flock($lock, LOCK_UN); @fclose($lock);
+                    });
+            }
+            if ($lock) @fclose($lock);
+            epg_now_serve(array('channels' => array(), 'storage' => 'snapshot-warming'));
+        }
+
+        /* Обычные небольшие источники разрешено прогреть синхронно один раз. */
         $lock = @fopen($lockFile, 'c');
         if ($lock) @flock($lock, LOCK_EX);
         if (!$rows) epg_db_ingest($db, $guide, $ids, $names);
