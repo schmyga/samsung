@@ -19,6 +19,7 @@ var App = (function () {
         epgBad: {},
         epgNowPending: null,
         epgNowReady: false,
+        epgNowSources: {},
         favs: {},
         mac: '',
         macKind: 'mac',
@@ -547,6 +548,9 @@ var App = (function () {
         for (var i = 0; i < liveItems.length; i++) {
             var ch = liveItems[i];
             var source = String(ch.sourceUrl || '');
+            /* Один playlist source обновляем только один раз за сеанс. Если
+               Media24 догрузился позже, Sharavoz повторно не запрашивается. */
+            if (state.epgNowSources[source]) continue;
             if (!groups[source]) { groups[source] = []; order.push(source); }
             groups[source].push(ch);
         }
@@ -554,6 +558,7 @@ var App = (function () {
            Каждый пакет получает отдельный маленький snapshot и cron recipe. */
         var batches = [], groupIds = {};
         for (var oi = 0; oi < order.length; oi++) {
+            state.epgNowSources[order[oi]] = true;
             var grouped = groups[order[oi]], allSeen = {}, allIds = [];
             for (var gi = 0; gi < grouped.length; gi++) {
                 var gc = [grouped[gi].epgId, grouped[gi].streamId];
@@ -640,10 +645,12 @@ var App = (function () {
         /* Сначала мгновенно применяем последний компактный снимок. Обновление
            всех каналов идёт одним серверным запросом и никогда не держит заставку. */
         applyEpgNow(U.storageGet(epgNowStorageKey(), null), liveItems);
+        /* С этого момента только compact pipeline имеет право обновлять список. */
+        state.epgNowReady = true;
         epgWarmP = ensureAddress().catch(function () {}).then(function () {
             /* Включая Sharavoz: телевизор никогда не скачивает большой XMLTV,
                а получает только заранее построенные компактные snapshots. */
-            refreshEpgNow(liveItems);
+            return refreshEpgNow(liveItems);
         }).catch(function () {
         }).then(function () {
             epgWarmP = null;
@@ -896,7 +903,8 @@ var App = (function () {
                 setTimeout(function () {
                     if (!state.booting && state.provider === provider) loadGuideLogos();
                 }, 300);
-                if (!state.booting) scheduleLiveEpg(provider);
+                /* Compact snapshots обслуживают EPG; второй discovery/full
+                   проход здесь создавал повторные запросы после загрузки M3U. */
             }
             return normalized;
         }, function (err) {
@@ -1387,6 +1395,7 @@ var App = (function () {
         state.epgBad = {};
         state.epgNowPending = null;
         state.epgNowReady = false;
+        state.epgNowSources = {};
         state.liveCtx = null;
         logoP = null;
         EPG.clearCache();
@@ -1962,6 +1971,15 @@ var App = (function () {
         if (!channels || !channels.length) return Promise.resolve();
         var xtream = !!(state.provider && state.provider.kind === 'xtream');
         var hasProxy = !!epgProxyUrl();
+        if (hasProxy && (state.epgNowPending || state.epgNowReady)) {
+            /* Compact snapshot уже наполнил epgCache. Не запускаем старые
+               batch/single POST при перерисовке и перемещении по списку. */
+            for (var pi = 0; pi < channels.length; pi++) {
+                var pc = channels[pi], ph = pc && state.epgCache[channelKey(pc)];
+                if (ph && ph.list && typeof onChannel === 'function') onChannel(pc, ph.list);
+            }
+            return Promise.resolve();
+        }
         var shared = !!(hasProxy || xmltvUrlFor(null));
         var max = Math.min(channels.length, shared ? 120 : (xtream ? 15 : 120));
         var list = channels.slice(0, max);
@@ -2334,18 +2352,7 @@ var App = (function () {
         } else {
             UI.toast(msg || T('err.stream'), true, 'top', 9000);
         }
-        /* канал мог не завестись, но архив у него есть — определяем всё равно */
-        var lt = state.lastLiveTry;
-        if (lt && lt.list && Date.now() - lt.at < 60000) {
-            for (var i = 0; i < lt.list.length; i++) {
-                if (String(lt.list[i].id) === String(lt.id)) {
-                    probeCatchup(lt.list[i]).then(function (ok) {
-                        if (ok && window.UI && window.UI.repaintArcDots) window.UI.repaintArcDots();
-                    }, function () {});
-                    break;
-                }
-            }
-        }
+        /* Ошибка эфира не запускает скрытую проверку архива. */
     }
 
     function playVariants(variants, opts) {
@@ -2426,19 +2433,8 @@ var App = (function () {
         }
         UI.openPlayer(channel.name, '', { icon: channel.icon, live: true, audio: isAudioChannel(channel) });
         playVariants(variants, { live: true });
-        /* Архив греем только если канал продержался пару секунд: при
-           быстром переключении пультом запросы не плодятся. */
-        setTimeout(function () {
-            if (!state.now || !state.now.live || !state.liveCtx ||
-                String(state.liveCtx.id) !== String(channel.id)) return;
-            warmChannelEpg(channel);
-            /* плейлист мог умолчать про архив — спрашиваем сервер сами */
-            probeCatchup(channel).then(function (ok) {
-                if (ok && window.UI && window.UI.repaintArcDots) {
-                    window.UI.repaintArcDots();
-                }
-            }, function () {});
-        }, 2000);
+        /* Глубокий EPG и utc/lutc не проверяем при обычном просмотре.
+           timeshift из M3U достаточен; сеть трогаем при открытии архива. */
         function paintLiveOsd(list2) {
             if (!state.now || !state.now.live || !state.liveCtx ||
                 String(state.liveCtx.id) !== String(channel.id)) return false;
@@ -2464,15 +2460,8 @@ var App = (function () {
                 if (window.UI && UI.paintChannelRowEpg) UI.paintChannelRowEpg(channel.id, list2);
                 return;
             }
-            return epgDeepFor(channel).then(function (deepList) {
-                if (deepList && deepList.length) {
-                    state.epgCache[channelKey(channel)] = { at: Date.now(), list: deepList };
-                    if (paintLiveOsd(deepList)) osdPainted = true;
-                    if (window.UI && UI.paintChannelRowEpg) UI.paintChannelRowEpg(channel.id, deepList);
-                    return;
-                }
-                if (!osdPainted) UI.setPlayerNow('', 0);
-            });
+            /* Пустой now/next не является поводом загружать 14-дневный архив. */
+            if (!osdPainted) UI.setPlayerNow('', 0);
         }).catch(function () {
             if (!osdPainted && state.now && state.now.live && state.liveCtx &&
                 String(state.liveCtx.id) === String(channel.id)) UI.setPlayerNow('', 0);
