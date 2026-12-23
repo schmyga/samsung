@@ -514,10 +514,16 @@ var App = (function () {
     function applyEpgNow(data, liveItems) {
         if (!data || !data.channels) return false;
         if (data.updated && Date.now() - Number(data.updated) * 1000 > 14 * 86400000) return false;
-        var changed = false;
+        var changed = false, applied = 0, byId = {};
+        for (var dk in data.channels) if (Object.prototype.hasOwnProperty.call(data.channels, dk)) {
+            var dr = data.channels[dk], did = String(dr && dr.channel || '');
+            if (did && !byId[did]) byId[did] = dr;
+        }
         for (var i = 0; i < liveItems.length; i++) {
             var ch = liveItems[i];
-            var row = data.channels[U.hash(channelKey(ch))];
+            /* После асинхронного объединения провайдеров объект канала может
+               быть пересоздан. Точный tvg-id остаётся стабильным. */
+            var row = data.channels[U.hash(channelKey(ch))] || byId[String(ch.epgId || '')];
             if (!row || !row.programmes || !row.programmes.length) continue;
             var list = [];
             for (var j = 0; j < row.programmes.length; j++) {
@@ -528,7 +534,9 @@ var App = (function () {
             state.epgCache[channelKey(ch)] = { at: Date.now(), list: list };
             if (!ch.icon && row.icon) ch.icon = row.icon;
             changed = true;
+            applied++;
         }
+        if (U.log && applied) U.log('I', 'epg', 'compact applied=' + applied + '/' + liveItems.length);
         if (changed && window.UI) {
             if (UI.refreshLogos) UI.refreshLogos();
             if (UI.refresh) UI.refresh();
@@ -625,7 +633,7 @@ var App = (function () {
             state.epgNowPending = null;
             state.epgNowReady = true;
             U.storageSet(epgNowStorageKey(), data);
-            return applyEpgNow(data, liveItems);
+            return applyEpgNow(data, (state.data.live && state.data.live.items) || liveItems);
         }, function () {
             state.epgNowPending = null;
             state.epgNowReady = true;
