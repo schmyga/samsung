@@ -1324,7 +1324,8 @@ var UI = (function () {
         app().prefetchEpg(list, function (ch, epgList) {
             paintRowEpg(ch.id, epgList);
         });
-        probeVisibleCatchup();
+        /* Архив известен из timeshift M3U. Видимые строки не должны создавать
+           live + utc/lutc HTTP-проверки при обычной навигации. */
     }
 
     /* Плейлист мог умолчать про архив — проверяем видимые каналы по
@@ -2305,17 +2306,11 @@ var UI = (function () {
            14-дневное расписание канала (оно уже прогрето при переключении,
            либо приходит от портала за долю секунды для одного канала). */
         var deepFor = app().epgDeepFor || app().epgFor;
-        var lightFallbackTimer = setTimeout(function () {
-            if (!S.epgOpen || token !== S.epgReq || deepDone) return;
-            app().epgFor(channel).then(function (list) {
-                if (list && list.length) paintEpg(list, false);
-            }, function () {});
-        }, 1200);
+        /* В архиве не показываем compact now/next как будто это весь список.
+           Остаётся «загрузка» до получения полного расписания канала. */
         deepFor(channel).then(function (list) {
-            clearTimeout(lightFallbackTimer);
             paintEpg(list, true);
         }, function () {
-            clearTimeout(lightFallbackTimer);
             if (!S.epgOpen || token !== S.epgReq) return;
             var fallback = noGuideSlots();
             if (fallback.length) paintEpg(fallback, true);
