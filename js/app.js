@@ -448,14 +448,9 @@ var App = (function () {
         UI.showBrowse();
         UI.setTab('live');
         autoStartChannel();
-        /* Эфир уже играет, заставка прошла: программу догружаем сразу,
-           а фоновый прогрев каталога откладываем на 20 секунд, чтобы
-           не нагружать процессор и сеть телевизора в первые минуты. */
+        /* Эфир уже играет: обновляем только EPG. Видеотека остаётся полностью
+           спящей до явного открытия вкладки Фильмы или Сериалы. */
         warmEpgData();
-        setTimeout(function () {
-            if (state.booting || !state.provider) return;
-            warmCatalog();
-        }, 20000);
     }
 
     /* После заставки включаем последний просмотренный канал, а если его
@@ -666,68 +661,15 @@ var App = (function () {
         return epgWarmP;
     }
 
-    /* Стартовый прогрев: на заставке тянем гид и только списки категорий
-       видеотеки, чтобы не забивать память и сеть в момент старта видео. */
+    /* На старте работает только телевидение. Категории, фильмы, сериалы и
+       постеры не запрашиваются, пока пользователь не откроет видеотеку. */
     var warmStartP = null;
     function warmStart() {
         if (warmStartP) return warmStartP;
-        var tabs = vodTabs();
-        var jobs = [warmEpgData()];
-        if (tabs.indexOf('movies') >= 0) {
-            jobs.push(ensureTab('movies').catch(function () {}));
-        }
-        if (tabs.indexOf('series') >= 0) {
-            jobs.push(ensureTab('series').catch(function () {}));
-        }
-        warmStartP = Promise.all(jobs).then(function () {
-            warmStartP = null;
-        }, function () {
+        warmStartP = warmEpgData().catch(function () {}).then(function () {
             warmStartP = null;
         });
         return warmStartP;
-    }
-
-    /* Первые N позиций вкладки: ленивый каталог подгружаем по категориям,
-       пока не наберём минимум (пустые категории провайдер тоже отдаёт). */
-    function warmFirstCats(tab, need) {
-        return ensureTab(tab).then(function () {
-            if (!isLazy(tab)) return null;
-            var list = cats(tab) || [];
-            var i = 0;
-            function step() {
-                if ((items(tab) || []).length >= need || i >= list.length || i >= 3) return null;
-                var c = list[i++];
-                if (!c || !c.id) return step();
-                return ensureCat(tab, c.id).catch(function () {
-                }).then(step);
-            }
-            return step();
-        }).catch(function () {});
-    }
-
-    /* Фоновая подготовка видеотеки после старта эфира: подгружаем только
-       первые категории для мгновенного открытия вкладок Фильмы/Сериалы,
-       не запуская 50+ запросов обхода по всем категориям, пока пользователь
-       сам не зашёл в раздел. */
-    function warmCatalog() {
-        var tabs = vodTabs();
-        var p = Promise.resolve();
-        if (tabs.indexOf('movies') >= 0) {
-            p = p.then(function () {
-                if (!state.provider) return null;
-                return warmFirstCats('movies', 24);
-            });
-        }
-        if (tabs.indexOf('series') >= 0) {
-            p = p.then(function () {
-                if (!state.provider) return null;
-                return new Promise(function (resolve) { setTimeout(resolve, 3000); });
-            }).then(function () {
-                if (!state.provider) return null;
-                return warmFirstCats('series', 24);
-            });
-        }
-        return p.catch(function () {});
     }
 
     function currentLiveChannel() {
@@ -737,14 +679,6 @@ var App = (function () {
             if (String(list[i].id) === String(state.liveCtx.id)) return list[i];
         }
         return null;
-    }
-
-    /* Архив текущего канала греем, пока он играет: ответ с историей за
-       14 дней нужен раньше, чем клиент откроет «Архив». */
-    function warmChannelEpg(channel) {
-        if (!channel || !canCatchup(channel)) return;
-        if (!epgProxyUrl() || !state.address || !(state.address.mac || state.address.id)) return;
-        epgDeepFor(channel).catch(function () {});
     }
 
     function preloadLogos(items) {

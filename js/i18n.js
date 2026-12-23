@@ -80,6 +80,7 @@ var I18N = (function () {
             'hint.range': '{from}–{to} из {total}',
 
             'loading.tab': 'Загрузка {name}…',
+            'loading.library': 'Видеотека загружается. Пожалуйста, подождите…',
             'loading.more': 'Загружаем ещё…',
             'err.load': 'Не удалось загрузить данные',
             'err.noChannels': 'Провайдер не вернул каналы',
@@ -308,6 +309,7 @@ var I18N = (function () {
             'hint.range': '{from}–{to} von {total}',
 
             'loading.tab': '{name} wird geladen…',
+            'loading.library': 'Die Videothek wird geladen. Bitte warten…',
             'loading.more': 'Weitere werden geladen…',
             'err.load': 'Daten konnten nicht geladen werden',
             'err.noChannels': 'Der Anbieter hat keine Sender geliefert',
@@ -536,6 +538,7 @@ var I18N = (function () {
             'hint.range': '{from}–{to} of {total}',
 
             'loading.tab': 'Loading {name}…',
+            'loading.library': 'The video library is loading. Please wait…',
             'loading.more': 'Loading more…',
             'err.load': 'Could not load data',
             'err.noChannels': 'Provider returned no channels',
