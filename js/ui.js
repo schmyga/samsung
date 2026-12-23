@@ -811,6 +811,22 @@ var UI = (function () {
         }
 
         var all = app().items(S.tab) || [];
+        if (!S.searchQ && (cat.id === '__all' || cat.id === '__new') && app().scanInfo && app().ensureNew) {
+            var scan = app().scanInfo(S.tab);
+            if (!scan.done && !S.catalogLoading) {
+                S.catalogLoading = true;
+                loading(tabLoadingText(S.tab));
+                app().ensureNew(S.tab).then(function () {
+                    S.catalogLoading = false;
+                    loadingStop();
+                    if (S.screen === 'browse') applyFilter(true);
+                }, function () {
+                    S.catalogLoading = false;
+                    loadingStop();
+                    toast(T('err.vod'), true);
+                });
+            }
+        }
         if (S.searchQ) {
             S.view = sortNewest(S.searchResults.slice());
         } else if (!cat || cat.id === '__all' || cat.id === '__search') {
@@ -978,6 +994,9 @@ var UI = (function () {
         if (!text && nn.next) {
             text = T('epg.soon', { t: U.fmtClock(nn.next.start) }) + ' · ' + nn.next.title;
         }
+        /* Compact endpoint уже присылает актуальную/следующую пару. Даже при
+           расхождении часов TV не заменяем валидный заголовок на «нет программы». */
+        if (!text && list[0]) text = U.fmtClock(list[0].start) + ' · ' + list[0].title;
         return text;
     }
 
@@ -1176,6 +1195,9 @@ var UI = (function () {
                 } else if (nn.next) {
                     line1.textContent = T('epg.soon', { t: U.fmtClock(nn.next.start) }) + ' · ' + nn.next.title;
                     line2.textContent = nn.later ? U.fmtClock(nn.later.start) + ' · ' + nn.later.title : '';
+                } else if (list && list[0]) {
+                    line1.textContent = list[0].title;
+                    line2.textContent = U.fmtClock(list[0].start);
                 } else {
                     line1.textContent = T('epg.noData');
                     line2.textContent = '';

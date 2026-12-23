@@ -20,6 +20,7 @@ var App = (function () {
         epgNowPending: null,
         epgNowReady: false,
         epgNowSources: {},
+        epgNowById: {},
         favs: {},
         mac: '',
         macKind: 'mac',
@@ -531,6 +532,8 @@ var App = (function () {
                составной ключ изменился после асинхронного объединения списков. */
             ch.compactEpg = list;
             ch.compactEpgAt = Date.now();
+            var stableId = String(ch.epgId || row.channel || '');
+            if (stableId) state.epgNowById[stableId] = { at: Date.now(), list: list };
             if (!ch.icon && row.icon) ch.icon = row.icon;
             changed = true;
             applied++;
@@ -1313,8 +1316,7 @@ var App = (function () {
 
     function ensureNew(tab) {
         return ensureTab(tab).then(function () {
-            startScan(tab);
-            return newArrivals(tab);
+            return startScan(tab).then(function () { return newArrivals(tab); });
         });
     }
 
@@ -1342,6 +1344,7 @@ var App = (function () {
         state.epgNowPending = null;
         state.epgNowReady = false;
         state.epgNowSources = {};
+        state.epgNowById = {};
         state.liveCtx = null;
         logoP = null;
         EPG.clearCache();
@@ -1613,6 +1616,10 @@ var App = (function () {
         if (ch.compactEpg && ch.compactEpg.length &&
             Date.now() - Number(ch.compactEpgAt || 0) < 25 * 60000) {
             return Promise.resolve(ch.compactEpg);
+        }
+        var stable = state.epgNowById[String(ch.epgId || '')];
+        if (stable && stable.list && Date.now() - stable.at < 25 * 60000) {
+            return Promise.resolve(stable.list);
         }
         var key = channelKey(ch);
         var cached = state.epgCache[key];
@@ -2392,6 +2399,10 @@ var App = (function () {
             if (nn.now) { UI.setPlayerNow(nn.now.title, nn.now.stop, nn.now.start); return true; }
             if (nn.next) {
                 UI.setPlayerSoon(T('epg.soon', { t: U.fmtClock(nn.next.start) }) + ' · ' + nn.next.title);
+                return true;
+            }
+            if (list2 && list2[0]) {
+                UI.setPlayerNow(list2[0].title, list2[0].stop, list2[0].start);
                 return true;
             }
             return false;
@@ -3368,6 +3379,8 @@ var App = (function () {
             if (!ch) return null;
             if (ch.compactEpg && ch.compactEpg.length &&
                 Date.now() - Number(ch.compactEpgAt || 0) < EPG_TTL) return ch.compactEpg;
+            var stable = state.epgNowById[String(ch.epgId || '')];
+            if (stable && stable.list && Date.now() - stable.at < EPG_TTL) return stable.list;
             var key = channelKey(ch);
             var hit = state.epgCache[key];
             if (hit && hit.list && hit.list.length && Date.now() - hit.at < EPG_TTL) return hit.list;
