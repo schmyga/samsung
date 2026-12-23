@@ -600,6 +600,12 @@ var UI = (function () {
         });
     }
 
+    function tabLoadingText(tab) {
+        return tab === 'movies' || tab === 'series'
+            ? T('loading.library')
+            : T('loading.tab', { name: tabName(tab).toLowerCase() });
+    }
+
     function setTab(tab, keepCat) {
         if (visTabs().indexOf(tab) < 0) tab = 'live';
         if (S.searchQ || S.searchOpen) {
@@ -617,7 +623,7 @@ var UI = (function () {
         S.itemIdx = 0;
         S.page = 0;
         renderTabs();
-        if (!app().isLoaded(tab)) loading(T('loading.tab', { name: tabName(tab).toLowerCase() }));
+        if (!app().isLoaded(tab)) loading(tabLoadingText(tab));
         app().ensureTab(tab).then(function () {
             loadingStop();
             applyData(tab, keepCat ? S.catIdx : 0);
@@ -630,7 +636,7 @@ var UI = (function () {
             function retryTab(attempt) {
                 setTimeout(function () {
                     if (S.tab !== tab || S.screen !== 'browse') return;
-                    if (!app().isLoaded(tab)) loading(T('loading.tab', { name: tabName(tab).toLowerCase() }));
+                    if (!app().isLoaded(tab)) loading(tabLoadingText(tab));
                     app().ensureTab(tab).then(function () {
                         loadingStop();
                         if (S.tab !== tab || S.screen !== 'browse') return;
@@ -665,7 +671,7 @@ var UI = (function () {
             if (!si.done) app().ensureNew(tab).catch(function () {});
             return;
         }
-        loading(T('loading.tab', { name: tabName(tab).toLowerCase() }));
+        loading(tabLoadingText(tab));
         var idx = 0;
         function loadFirstNonEmpty() {
             if (S.tab !== tab || S.screen !== 'browse') {
