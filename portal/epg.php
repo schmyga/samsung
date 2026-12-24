@@ -1113,9 +1113,10 @@ if ((string)($dev['status'] ?? 'active') !== 'active') epg_error(403, 'paused');
 
 $mode = (string)($_POST['mode'] ?? $_GET['mode'] ?? '');
 $nowChannels = array();
-if ($mode === 'now') {
+if ($mode === 'now' || $mode === 'visible') {
     $decoded = json_decode((string)($_POST['channels'] ?? ''), true);
-    if (is_array($decoded)) $nowChannels = array_slice($decoded, 0, 2000);
+    $limit = $mode === 'visible' ? 20 : 2000;
+    if (is_array($decoded)) $nowChannels = array_slice($decoded, 0, $limit);
 }
 
 $rawIds = (string)($_POST['ids'] ?? $_GET['ids'] ?? '');
@@ -1127,7 +1128,7 @@ foreach ($parts as $part) {
     $ids[$id] = true;
     if (count($ids) >= 5000) break;
 }
-if ($mode === 'now') {
+if ($mode === 'now' || $mode === 'visible') {
     foreach ($nowChannels as $row) {
         if (!is_array($row)) continue;
         foreach ((array)($row['ids'] ?? array()) as $id) {
@@ -1136,10 +1137,10 @@ if ($mode === 'now') {
         }
     }
 }
-if (!$ids && !($mode === 'now' && $nowChannels)) epg_error(400, 'bad_ids');
+if (!$ids && !(($mode === 'now' || $mode === 'visible') && $nowChannels)) epg_error(400, 'bad_ids');
 
 $namesRaw = (string)($_POST['names'] ?? $_GET['names'] ?? '');
-if ($mode === 'now') {
+if ($mode === 'now' || $mode === 'visible') {
     foreach ($nowChannels as $row) if (is_array($row)) $namesRaw .= "\n" . (string)($row['name'] ?? '');
 }
 $names = epg_names_set($namesRaw);
@@ -1196,6 +1197,13 @@ if ($db) {
     $srcAt = epg_db_src_at($db, $guide);
     $fresh = $srcAt > 0 && (time() - $srcAt < EPG_CACHE_TTL);
     $keysReady = epg_db_keys_ready($db, $guide);
+
+    /* Только 15 видимых строк: точный tvg-id, один небольшой запрос без cron,
+       snapshots и обработки остальных 1300 каналов. */
+    if ($mode === 'visible') {
+        $visible = array('channels' => epg_db_now_rows($db, $guide, $nowChannels));
+        epg_now_serve(epg_schedule_now($visible));
+    }
 
     if ($mode === 'now') {
         $isSharavozSource = (bool)preg_match('~^https?://(?:[^/]+\.)?link-pile\.ch/iptv/p/~i', $source);
