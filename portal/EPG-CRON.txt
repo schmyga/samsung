@@ -1,12 +1,15 @@
-AndrozonTV — ежедневные EPG-снимки
+AndrozonTV — пошаговая подготовка EPG
 
-1. Загрузите epg.php, epg-cron.php и epg-cron-run.php в public_html.
-2. Сначала хотя бы один раз запустите приложение на каждом профиле. Это зарегистрирует описание требуемого снимка в data/epg-snapshots/requests.
+1. Загрузите epg.php, epg-now.php, epg-cron.php и epg-cron-run.php непосредственно в public_html.
+2. Один раз запустите приложение: рецепты появятся в data/epg-snapshots/requests.
 3. В Hostinger откройте Advanced → Cron jobs.
-4. Добавьте ежедневный запуск в 03:00:
+4. Настройте запуск каждые 5 минут:
 
-0 3 * * * /usr/bin/php /home/ВАШ_ПУТЬ/public_html/epg-cron.php
+*/5 * * * * /usr/bin/php /home/ВАШ_ПУТЬ/domains/ВАШ_ДОМЕН/public_html/epg-cron.php
 
-Точный абсолютный путь к public_html показан в Hostinger в сведениях сайта. Если команда PHP у Hostinger отличается, выберите PHP 8.3 в конструкторе cron.
+Один запуск обрабатывает только один пакет, чтобы Hostinger не оборвал длинный процесс. После успешного пакета позиция сохраняется в data/epg-snapshots/cron-state.json. Когда все пакеты моложе 20 часов, cron сразу завершается без тяжёлой работы.
 
-Cron никогда не удаляет последний успешный снимок. При ошибке источника приложение продолжает использовать предыдущий снимок до 14 суток и локальную копию телевизора.
+Для iptv.androzon.de путь:
+/usr/bin/php /home/u519864346/domains/iptv.androzon.de/public_html/epg-cron.php
+
+Output anzeigen должен показывать «processing N/M», затем «updated successfully». После нескольких запусков появится data/epg-now и заполнится общий JSON Sharavoz.
