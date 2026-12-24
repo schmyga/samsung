@@ -605,6 +605,11 @@ var App = (function () {
         }
         var pos = 0;
         function loadSharavoz() {
+            /* Sharavoz заполняется лениво по 15 видимым строкам, без cron. */
+            var lazySources = Object.keys(sharavoz);
+            for (var ls = 0; ls < lazySources.length; ls++) state.epgNowSources[lazySources[ls]] = true;
+            return Promise.resolve();
+            /* Старый общий snapshot-путь оставлен недостижимым для совместимости. */
             var sources = Object.keys(sharavoz), si = 0;
             function one() {
                 if (si >= sources.length) return Promise.resolve();
@@ -1969,13 +1974,54 @@ var App = (function () {
         });
     }
 
-    /* Строки видимых каналов красим до выбора. Если есть прокси-портал —
-       запрашиваем компактной пачкой текущую страницу каналов (~50 шт.), а если
-       в общем гиде портала какого-то канала нет — добираем из прямого гида/API. */
+    function prefetchSharavozVisible(channels, onChannel) {
+        var proxy = epgProxyUrl();
+        if (!proxy || !channels.length) return Promise.resolve();
+        var rows = [], ids = [], seen = {};
+        for (var i = 0; i < channels.length && rows.length < 20; i++) {
+            var ch = channels[i], id = String(ch && ch.epgId || '');
+            var cached = ch && (ch.compactEpg || (state.epgCache[channelKey(ch)] || {}).list);
+            if (cached && cached.length) {
+                if (typeof onChannel === 'function') onChannel(ch, cached);
+                continue;
+            }
+            if (!id || !/^[A-Za-z0-9_.:-]{1,64}$/.test(id)) continue;
+            rows.push({ key: U.hash(channelKey(ch)), name: String(ch.name || '').substring(0, 120), ids: [id] });
+            if (!seen[id]) { seen[id] = true; ids.push(id); }
+        }
+        if (!rows.length) return Promise.resolve();
+        return ensureAddress().catch(function () { return state.address; }).then(function (addr) {
+            return U.request(proxy, {
+                method: 'POST', type: 'json', timeout: 12000,
+                headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+                body: U.encodeParams({ mode: 'visible', mac: addr.mac || '', id: addr.id || '',
+                    source: channels[0].sourceUrl || '', ids: ids.join(','), channels: JSON.stringify(rows) })
+            }).then(function (data) {
+                if (!data || !data.channels) return;
+                applyEpgNow(data, (state.data.live && state.data.live.items) || channels);
+                for (var x = 0; x < channels.length; x++) {
+                    var list = epgFor(channels[x]);
+                    (function (item, promise) {
+                        promise.then(function (schedule) {
+                            if (schedule.length && typeof onChannel === 'function') onChannel(item, schedule);
+                        });
+                    })(channels[x], list);
+                }
+                if (U.log) U.log('I', 'epg', 'Sharavoz visible · rows=' + rows.length);
+            });
+        }).catch(function (err) {
+            if (U.log) U.log('E', 'epg', 'Sharavoz visible failed · ' + String(err && err.message || err || 'error'));
+        });
+    }
+
+    /* Строки видимых каналов красим до выбора. */
     function prefetchEpg(channels, onChannel) {
         if (!channels || !channels.length) return Promise.resolve();
         var xtream = !!(state.provider && state.provider.kind === 'xtream');
         var hasProxy = !!epgProxyUrl();
+        if (hasProxy && /link-pile\.ch\/iptv\/p\//i.test(String(channels[0].sourceUrl || ''))) {
+            return prefetchSharavozVisible(channels.slice(0, 15), onChannel);
+        }
         if (hasProxy && (state.epgNowPending || state.epgNowReady)) {
             /* Compact snapshot уже наполнил epgCache. Не запускаем старые
                batch/single POST при перерисовке и перемещении по списку. */
