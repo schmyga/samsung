@@ -1848,8 +1848,7 @@ var App = (function () {
             if (!addr || !(addr.mac || addr.id)) {
                 return epgFor(ch).then(function (light) { return { list: light, deep: false }; });
             }
-            var archiveDays = Math.max(1, Math.min(14, Number(ch.archive || 6)));
-            return epgProxyLoad(proxy, {
+            return EPG.load(proxy, {
                 /* ключ только для склейки одновременных запросов одного канала:
                    кэш уровня EPG здесь нельзя — иначе карта первого канала
                    подставляется всем остальным и архив «работает» через один */
@@ -1862,12 +1861,10 @@ var App = (function () {
                 body: U.encodeParams({
                     mac: addr.mac || '',
                     id: addr.id || '',
-                    mode: 'archive',
-                    source: ch.sourceUrl || '',
                     ids: ids.join(','),
                     names: String(ch.name || '').replace(/[\r\n]+/g, ' ').substring(0, 120),
-                    past: archiveDays,
-                    future: 1
+                    past: 14,
+                    future: 3
                 })
             }).then(function (map) {
                 var list = EPG.forChannel(map, ch.epgId, ch.name, !!ch.epgId);

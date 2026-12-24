@@ -1199,13 +1199,6 @@ $futureDays = epg_future_days($_POST['future'] ?? $_GET['future'] ?? null);
 
 $db = epg_db();
 if ($db) {
-    /* Архив уже накоплен тем же стартовым запросом. Для выбранного канала
-       сразу читаем точный tvg-id из SQLite: без проверки свежести, поиска по
-       именам и повторного скачивания большого XMLTV. */
-    if ($mode === 'archive') {
-        epg_db_serve(epg_db_output($db, $guide, $ids, $pastDays, $futureDays));
-    }
-
     /* Visible использует только точные tvg-id. Выполняем этот путь до поиска
        имён, проверки freshness и любых обслуживающих запросов базы. */
     if ($mode === 'visible') {
