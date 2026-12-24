@@ -1122,8 +1122,11 @@ if ($mode === 'now') {
     $forceRefresh = defined('ANDROZON_EPG_CRON') && ANDROZON_EPG_CRON;
     if (!$forceRefresh && is_file($snapshotFile)) {
         $saved = json_read($snapshotFile, array());
-        /* При сбое провайдера до 14 суток сохраняем последний успешный EPG. */
-        if (!empty($saved['channels']) && time() - (int)($saved['updated'] ?? 0) < 14 * 86400) {
+        /* Now/next устаревает за часы, даже если сам XMLTV пригоден 14 дней.
+           Свежий компакт отдаём статически; более старый быстро пересобираем
+           из общей SQLite без повторного скачивания guide.xml. */
+        if (!empty($saved['channels']) && time() - (int)($saved['updated'] ?? 0) < 2 * 3600) {
+            $saved['storage'] = 'snapshot-hit';
             epg_now_serve($saved);
         }
     }
