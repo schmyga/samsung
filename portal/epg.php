@@ -616,9 +616,14 @@ function epg_db()
         $file = data_dir() . '/epg.db';
         $pdo = new PDO('sqlite:' . $file);
         $pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
-        $pdo->exec('PRAGMA journal_mode=WAL');
-        $pdo->exec('PRAGMA busy_timeout=8000');
+        $pdo->exec('PRAGMA busy_timeout=1500');
         $pdo->exec('PRAGMA synchronous=NORMAL');
+        /* Не выполнять journal_mode и CREATE INDEX на каждом запросе TV:
+           эти команды требуют schema/write lock и при нескольких клиентах
+           превращали маленький SELECT в 12-секундный таймаут. */
+        $schemaMarker = data_dir() . '/epg-db-schema-2';
+        if (!is_file($schemaMarker)) {
+        $pdo->exec('PRAGMA journal_mode=WAL');
         $pdo->exec('CREATE TABLE IF NOT EXISTS prog (' .
             'guide TEXT NOT NULL, ch TEXT NOT NULL, st INTEGER NOT NULL, ' .
             'sp INTEGER NOT NULL, title TEXT, descr TEXT, PRIMARY KEY (guide, ch, st))');
@@ -637,6 +642,8 @@ function epg_db()
         $pdo->exec('CREATE INDEX IF NOT EXISTS chan_key_idx ON chan_key (guide, key)');
         $pdo->exec('CREATE TABLE IF NOT EXISTS src (' .
             'guide TEXT PRIMARY KEY, at INTEGER NOT NULL)');
+        @file_put_contents($schemaMarker, "2\n", LOCK_EX);
+        }
         $db = $pdo;
     } catch (Exception $e) {
         $db = null;
@@ -1192,18 +1199,19 @@ $futureDays = epg_future_days($_POST['future'] ?? $_GET['future'] ?? null);
 
 $db = epg_db();
 if ($db) {
+    /* Visible использует только точные tvg-id. Выполняем этот путь до поиска
+       имён, проверки freshness и любых обслуживающих запросов базы. */
+    if ($mode === 'visible') {
+        $visible = array('channels' => epg_db_now_rows($db, $guide, $nowChannels),
+            'storage' => 'visible-exact');
+        epg_now_serve(epg_schedule_now($visible));
+    }
+
     epg_db_expand_ids($db, $guide, $ids, $names);
     $lockFile = epg_cache_dir() . '/db-' . md5($guide) . '.lock';
     $srcAt = epg_db_src_at($db, $guide);
     $fresh = $srcAt > 0 && (time() - $srcAt < EPG_CACHE_TTL);
     $keysReady = epg_db_keys_ready($db, $guide);
-
-    /* Только 15 видимых строк: точный tvg-id, один небольшой запрос без cron,
-       snapshots и обработки остальных 1300 каналов. */
-    if ($mode === 'visible') {
-        $visible = array('channels' => epg_db_now_rows($db, $guide, $nowChannels));
-        epg_now_serve(epg_schedule_now($visible));
-    }
 
     if ($mode === 'now') {
         $isSharavozSource = (bool)preg_match('~^https?://(?:[^/]+\.)?link-pile\.ch/iptv/p/~i', $source);
