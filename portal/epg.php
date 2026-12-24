@@ -919,6 +919,8 @@ function epg_db_serve($gz, $after = null)
 function epg_db_now_rows($db, $guide, $channels)
 {
     $now = time();
+    $from = $now - 6 * 3600;
+    $to = $now + 32 * 3600;
     $out = array(); $wanted = array(); $rows = array();
     foreach ($channels as $row) {
         if (!is_array($row)) continue;
@@ -934,19 +936,20 @@ function epg_db_now_rows($db, $guide, $channels)
         if ($ids) $rows[] = array('key' => $key, 'ids' => array_keys($ids));
     }
 
-    /* Один индексный SELECT на 300 tvg-id вместо 3–5 SQLite-запросов на
-       каждый канал. На большой базе это миллисекунды вместо 30 секунд. */
+    /* Выполняется cron, не телевизором: сохраняем расписание на 32 часа.
+       При старте PHP фильтрует готовый JSON до now/next без SQLite. */
     $current = array();
     foreach (array_chunk(array_keys($wanted), 300) as $chunk) {
         if (!$chunk) continue;
         $ph = implode(',', array_fill(0, count($chunk), '?'));
         try {
             $q = $db->prepare('SELECT ch, st, sp, title FROM prog WHERE guide = ? ' .
-                'AND ch IN (' . $ph . ') AND st <= ? AND sp > ? ORDER BY st DESC');
-            $q->execute(array_merge(array($guide), $chunk, array($now, $now)));
+                'AND ch IN (' . $ph . ') AND sp > ? AND st < ? ORDER BY ch, st');
+            $q->execute(array_merge(array($guide), $chunk, array($from, $to)));
             while ($p = $q->fetch(PDO::FETCH_ASSOC)) {
                 $id = (string)$p['ch'];
-                if (!isset($current[$id])) $current[$id] = array(
+                if (!isset($current[$id])) $current[$id] = array();
+                if (count($current[$id]) < 48) $current[$id][] = array(
                     'start' => (int)$p['st'], 'stop' => (int)$p['sp'],
                     'title' => (string)$p['title']);
             }
@@ -955,7 +958,7 @@ function epg_db_now_rows($db, $guide, $channels)
     foreach ($rows as $row) {
         foreach ($row['ids'] as $id) if (isset($current[$id])) {
             $out[$row['key']] = array('channel' => $id, 'icon' => '',
-                'programmes' => array($current[$id]));
+                'programmes' => $current[$id]);
             break;
         }
     }
@@ -1026,6 +1029,26 @@ function epg_now_from_cache($file, $channels)
     return $out;
 }
 
+/* Суточный snapshot хранит расписание, но телевизору отдаём только актуальную
+   и следующую передачи. Фильтрация маленького JSON не касается SQLite. */
+function epg_schedule_now($data)
+{
+    $now = time();
+    foreach ((array)($data['channels'] ?? array()) as $key => $row) {
+        $keep = array();
+        foreach ((array)($row['programmes'] ?? array()) as $p) {
+            if ((int)($p['stop'] ?? 0) <= $now) continue;
+            $keep[] = $p;
+            if (count($keep) >= 2) break;
+        }
+        if ($keep) $data['channels'][$key]['programmes'] = $keep;
+        else unset($data['channels'][$key]);
+    }
+    $data['updated'] = $now;
+    $data['storage'] = 'daily-snapshot';
+    return $data;
+}
+
 function epg_now_serve($data, $after = null)
 {
     $data['ok'] = true;
@@ -1033,7 +1056,11 @@ function epg_now_serve($data, $after = null)
     /* Успешный compact-ответ становится статическим снимком. Телевизоры
        получают его мгновенно даже при временно недоступном XMLTV. */
     $snapshot = $GLOBALS['EPG_NOW_SNAPSHOT_FILE'] ?? '';
-    if ($snapshot !== '' && !empty($data['channels'])) json_write($snapshot, $data);
+    if ($snapshot !== '' && empty($GLOBALS['EPG_NOW_DONT_SAVE']) && !empty($data['channels'])) {
+        if (defined('ANDROZON_EPG_CRON') && ANDROZON_EPG_CRON) $data['schema'] = 2;
+        elseif (empty($data['schema'])) $data['schema'] = 1;
+        json_write($snapshot, $data);
+    }
     $raw = json_encode($data, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
     header('Content-Type: application/json; charset=utf-8');
     header('Cache-Control: no-store, max-age=0');
@@ -1112,12 +1139,12 @@ if ($mode === 'now') {
     $forceRefresh = defined('ANDROZON_EPG_CRON') && ANDROZON_EPG_CRON;
     if (!$forceRefresh && is_file($snapshotFile)) {
         $saved = json_read($snapshotFile, array());
-        /* Текущая передача меняется каждые 20–60 минут. Статический ответ
-           держим лишь пять минут, затем одним bulk SELECT берём актуальное
-           состояние из SQLite без скачивания guide.xml. */
-        if (!empty($saved['channels']) && time() - (int)($saved['updated'] ?? 0) < 5 * 60) {
-            $saved['storage'] = 'snapshot-hit';
-            epg_now_serve($saved);
+        /* Schema 2 содержит расписание на 32 часа: каждый запуск вычисляет
+           now/next из файла, никогда не открывая SQLite. */
+        if ((int)($saved['schema'] ?? 0) === 2 && !empty($saved['channels']) &&
+            time() - (int)($saved['updated'] ?? 0) < 30 * 3600) {
+            $GLOBALS['EPG_NOW_DONT_SAVE'] = true;
+            epg_now_serve(epg_schedule_now($saved));
         }
     }
     if (!$forceRefresh) {
@@ -1126,6 +1153,11 @@ if ($mode === 'now') {
             'ids' => (string)($_POST['ids'] ?? ''),
             'channels' => (string)($_POST['channels'] ?? '')
         ));
+        /* Первый запуск лишь регистрирует рецепт. Никакой клиент Sharavoz не
+           платит минутой ожидания SQLite — файл подготовит cron. */
+        if (preg_match('~^https?://(?:[^/]+\.)?link-pile\.ch/iptv/p/~i', $source)) {
+            epg_now_serve(array('channels' => array(), 'storage' => 'daily-snapshot-pending'));
+        }
     }
 }
 
