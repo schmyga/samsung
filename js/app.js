@@ -485,7 +485,9 @@ var App = (function () {
        каналов: ждать программу и каталоги перед включением эфира нельзя,
        телевизор и без этого показывает картинку. */
     var BOOT_MIN = 6600;
-    var BOOT_MAX = 10000;
+    /* Каналы, логотипы и актуальная программа загружаются на заставке.
+       Через одну минуту запуск продолжается даже без EPG. */
+    var BOOT_MAX = 60000;
 
     function bootReady(cb) {
         var elapsed = UI.bootElapsed ? UI.bootElapsed() : 0;
@@ -607,12 +609,19 @@ var App = (function () {
         }
         var pos = 0;
         function loadSharavoz() {
-            /* Sharavoz заполняется лениво по 15 видимым строкам, без cron. */
-            var lazySources = Object.keys(sharavoz);
-            for (var ls = 0; ls < lazySources.length; ls++) state.epgNowSources[lazySources[ls]] = true;
-            return Promise.resolve();
-            /* Старый общий snapshot-путь оставлен недостижимым для совместимости. */
+            /* Один стартовый запрос на весь список: URL гида берётся из M3U,
+               сервер возвращает только актуальное окно. Никаких cron,
+               snapshots и запросов по 15 строк после открытия интерфейса. */
             var sources = Object.keys(sharavoz), si = 0;
+            function bootstrap() {
+                if (si >= sources.length) return Promise.resolve();
+                var src = sources[si++], list = sharavoz[src];
+                state.epgNowSources[src] = true;
+                return prefetchSharavozStartup(list).then(bootstrap, bootstrap);
+            }
+            return bootstrap();
+            /* Старый static endpoint оставлен недостижимым для старых сборок. */
+            var sourcesOld = Object.keys(sharavoz), oldSi = 0;
             function one() {
                 if (si >= sources.length) return Promise.resolve();
                 var src = sources[si++], list = sharavoz[src];
@@ -1911,7 +1920,7 @@ var App = (function () {
         var seen = {}, out = [];
         var order = ['epgId', 'streamId', 'id'];
         for (var j = 0; j < order.length; j++) {
-            for (var i = 0; i < items.length && out.length < 400; i++) {
+            for (var i = 0; i < items.length && out.length < 2000; i++) {
                 var ch = items[i];
                 if (!ch) continue;
                 var id = String(ch[order[j]] || '');
@@ -1972,6 +1981,42 @@ var App = (function () {
                 return matchedAny;
             }, function () {
                 return false;
+            });
+        });
+    }
+
+    function prefetchSharavozStartup(channels) {
+        var proxy = epgProxyUrl();
+        var idsParam = epgIdsForList(channels);
+        if (!proxy || !idsParam || !channels.length) return Promise.resolve(false);
+        return ensureAddress().catch(function () { return state.address; }).then(function (addr) {
+            return epgProxyLoad(proxy, {
+                key: 'sharavoz-start|' + U.hash(String(channels[0].sourceUrl || '') + '|' + idsParam),
+                nocache: true,
+                method: 'POST',
+                timeout: 55000,
+                maxBytes: 16777216,
+                headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+                body: U.encodeParams({
+                    mac: addr.mac || '', id: addr.id || '',
+                    source: channels[0].sourceUrl || '', ids: idsParam,
+                    past: 0, future: 1
+                })
+            }).then(function (map) {
+                applyMapIcons(map);
+                var matched = 0;
+                for (var i = 0; i < channels.length; i++) {
+                    var ch = channels[i];
+                    var list = EPG.forChannel(map, ch.epgId, ch.name, !!ch.epgId);
+                    if (!list.length) continue;
+                    state.epgCache[channelKey(ch)] = { at: Date.now(), list: list };
+                    ch.compactEpg = list;
+                    ch.compactEpgAt = Date.now();
+                    if (ch.epgId) state.epgNowById[String(ch.epgId)] = { at: Date.now(), list: list };
+                    matched++;
+                }
+                if (U.log) U.log('I', 'epg', 'Sharavoz startup · matched=' + matched + '/' + channels.length);
+                return matched > 0;
             });
         });
     }
@@ -2039,7 +2084,14 @@ var App = (function () {
         var xtream = !!(state.provider && state.provider.kind === 'xtream');
         var hasProxy = !!epgProxyUrl();
         if (hasProxy && /link-pile\.ch\/iptv\/p\//i.test(String(channels[0].sourceUrl || ''))) {
-            return prefetchSharavozVisible(channels.slice(0, 15), onChannel);
+            /* Sharavoz полностью прогрет на заставке. После запуска сеть при
+               листании не трогаем; при неудаче стартуем без программы. */
+            for (var si = 0; si < channels.length; si++) {
+                var sch = channels[si];
+                var scached = sch && (sch.compactEpg || (state.epgCache[channelKey(sch)] || {}).list);
+                if (scached && scached.length && typeof onChannel === 'function') onChannel(sch, scached);
+            }
+            return Promise.resolve();
         }
         if (hasProxy && (state.epgNowPending || state.epgNowReady)) {
             /* Compact snapshot уже наполнил epgCache. Не запускаем старые
