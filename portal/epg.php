@@ -919,55 +919,45 @@ function epg_db_serve($gz, $after = null)
 function epg_db_now_rows($db, $guide, $channels)
 {
     $now = time();
-    $out = array();
-    try {
-        $qHas = $db->prepare('SELECT 1 FROM prog WHERE guide = ? AND ch = ? AND sp > ? LIMIT 1');
-        $qKey = $db->prepare('SELECT ch FROM chan_key WHERE guide = ? AND key = ? LIMIT 1');
-        $qProg = $db->prepare('SELECT st, sp, title FROM prog WHERE guide = ? AND ch = ? AND sp > ? ORDER BY st LIMIT 3');
-        $qChan = $db->prepare('SELECT xml FROM chan WHERE guide = ? AND ch = ? LIMIT 1');
-    } catch (Exception $e) { return $out; }
+    $out = array(); $wanted = array(); $rows = array();
     foreach ($channels as $row) {
         if (!is_array($row)) continue;
         $key = substr((string)($row['key'] ?? ''), 0, 160);
         if ($key === '') continue;
-        $candidates = array();
+        $ids = array();
         foreach ((array)($row['ids'] ?? array()) as $id) {
             $id = trim((string)$id);
-            if ($id !== '' && preg_match('/^[A-Za-z0-9_.:-]{1,64}$/', $id)) $candidates[$id] = true;
-        }
-        $chosen = '';
-        foreach (array_keys($candidates) as $id) {
-            try { $qHas->execute(array($guide, $id, $now)); if ($qHas->fetchColumn()) { $chosen = $id; break; } }
-            catch (Exception $e) {}
-        }
-        if ($chosen === '') {
-            foreach (epg_name_keys((string)($row['name'] ?? '')) as $nk) {
-                try {
-                    $qKey->execute(array($guide, $nk));
-                    $id = (string)$qKey->fetchColumn();
-                    if ($id !== '') { $chosen = $id; break; }
-                } catch (Exception $e) {}
+            if ($id !== '' && preg_match('/^[A-Za-z0-9_.:-]{1,64}$/', $id)) {
+                $ids[$id] = true; $wanted[$id] = true;
             }
         }
-        if ($chosen === '') continue;
-        $programmes = array();
+        if ($ids) $rows[] = array('key' => $key, 'ids' => array_keys($ids));
+    }
+
+    /* Один индексный SELECT на 300 tvg-id вместо 3–5 SQLite-запросов на
+       каждый канал. На большой базе это миллисекунды вместо 30 секунд. */
+    $current = array();
+    foreach (array_chunk(array_keys($wanted), 300) as $chunk) {
+        if (!$chunk) continue;
+        $ph = implode(',', array_fill(0, count($chunk), '?'));
         try {
-            $qProg->execute(array($guide, $chosen, $now));
-            while ($p = $qProg->fetch(PDO::FETCH_ASSOC)) {
-                if ((int)$p['sp'] <= $now) continue;
-                $programmes[] = array('start' => (int)$p['st'], 'stop' => (int)$p['sp'],
+            $q = $db->prepare('SELECT ch, st, sp, title FROM prog WHERE guide = ? ' .
+                'AND ch IN (' . $ph . ') AND st <= ? AND sp > ? ORDER BY st DESC');
+            $q->execute(array_merge(array($guide), $chunk, array($now, $now)));
+            while ($p = $q->fetch(PDO::FETCH_ASSOC)) {
+                $id = (string)$p['ch'];
+                if (!isset($current[$id])) $current[$id] = array(
+                    'start' => (int)$p['st'], 'stop' => (int)$p['sp'],
                     'title' => (string)$p['title']);
-                if (count($programmes) >= 2) break;
             }
         } catch (Exception $e) {}
-        if (!$programmes) continue;
-        $icon = '';
-        try {
-            $qChan->execute(array($guide, $chosen));
-            $xml = (string)$qChan->fetchColumn();
-            if (preg_match('/<icon[^>]+src="([^"]+)"/i', $xml, $mi)) $icon = epg_unesc($mi[1]);
-        } catch (Exception $e) {}
-        $out[$key] = array('channel' => $chosen, 'icon' => $icon, 'programmes' => $programmes);
+    }
+    foreach ($rows as $row) {
+        foreach ($row['ids'] as $id) if (isset($current[$id])) {
+            $out[$row['key']] = array('channel' => $id, 'icon' => '',
+                'programmes' => array($current[$id]));
+            break;
+        }
     }
     return $out;
 }
@@ -1122,10 +1112,10 @@ if ($mode === 'now') {
     $forceRefresh = defined('ANDROZON_EPG_CRON') && ANDROZON_EPG_CRON;
     if (!$forceRefresh && is_file($snapshotFile)) {
         $saved = json_read($snapshotFile, array());
-        /* Now/next устаревает за часы, даже если сам XMLTV пригоден 14 дней.
-           Свежий компакт отдаём статически; более старый быстро пересобираем
-           из общей SQLite без повторного скачивания guide.xml. */
-        if (!empty($saved['channels']) && time() - (int)($saved['updated'] ?? 0) < 2 * 3600) {
+        /* Текущая передача меняется каждые 20–60 минут. Статический ответ
+           держим лишь пять минут, затем одним bulk SELECT берём актуальное
+           состояние из SQLite без скачивания guide.xml. */
+        if (!empty($saved['channels']) && time() - (int)($saved['updated'] ?? 0) < 5 * 60) {
             $saved['storage'] = 'snapshot-hit';
             epg_now_serve($saved);
         }

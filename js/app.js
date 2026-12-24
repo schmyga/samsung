@@ -627,6 +627,10 @@ var App = (function () {
                         merged.channels[key] = data.channels[key];
                         matched++;
                     }
+                    /* Первый пакет сразу красит видимые каналы; не ждём все
+                       4–7 источников перед отображением текущей передачи. */
+                    applyEpgNow({ updated: data.updated || Math.floor(Date.now() / 1000),
+                        channels: data.channels }, (state.data.live && state.data.live.items) || liveItems);
                     if (U.log) U.log('I', 'epg', 'compact batch ' + pos + '/' + batches.length +
                         ' · channels=' + items.length + ' · matched=' + matched +
                         ' · ' + String(data.storage || 'live'));
@@ -1791,6 +1795,7 @@ var App = (function () {
             if (!addr || !(addr.mac || addr.id)) {
                 return epgFor(ch).then(function (light) { return { list: light, deep: false }; });
             }
+            var archiveDays = Math.max(1, Math.min(14, Number(ch.archive || 6)));
             return epgProxyLoad(proxy, {
                 /* ключ только для склейки одновременных запросов одного канала:
                    кэш уровня EPG здесь нельзя — иначе карта первого канала
@@ -1807,8 +1812,8 @@ var App = (function () {
                     source: ch.sourceUrl || '',
                     ids: ids.join(','),
                     names: String(ch.name || '').replace(/[\r\n]+/g, ' ').substring(0, 120),
-                    past: 14,
-                    future: 3
+                    past: archiveDays,
+                    future: 1
                 })
             }).then(function (map) {
                 var list = EPG.forChannel(map, ch.epgId, ch.name, !!ch.epgId);
