@@ -21,6 +21,8 @@ var App = (function () {
         epgNowReady: false,
         epgNowSources: {},
         epgNowById: {},
+        sharavozVisiblePending: {},
+        sharavozVisibleTried: {},
         favs: {},
         mac: '',
         macKind: 'mac',
@@ -1990,7 +1992,16 @@ var App = (function () {
             if (!seen[id]) { seen[id] = true; ids.push(id); }
         }
         if (!rows.length) return Promise.resolve();
-        return ensureAddress().catch(function () { return state.address; }).then(function (addr) {
+        /* UI перерисовывается много раз при запуске и навигации. Один экран
+           должен означать ровно один HTTP-запрос, а не новый запрос на каждую
+           перерисовку. После неудачи выдерживаем минуту, чтобы не забивать
+           SQLite десятками одновременно ожидающих соединений. */
+        var requestKey = String(channels[0].sourceUrl || '') + '|' + ids.slice().sort().join(',');
+        if (state.sharavozVisiblePending[requestKey]) return state.sharavozVisiblePending[requestKey];
+        var triedAt = Number(state.sharavozVisibleTried[requestKey] || 0);
+        if (triedAt && Date.now() - triedAt < 60000) return Promise.resolve();
+        state.sharavozVisibleTried[requestKey] = Date.now();
+        var request = ensureAddress().catch(function () { return state.address; }).then(function (addr) {
             return U.request(proxy, {
                 method: 'POST', type: 'json', timeout: 12000,
                 headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
@@ -2012,6 +2023,14 @@ var App = (function () {
         }).catch(function (err) {
             if (U.log) U.log('E', 'epg', 'Sharavoz visible failed · ' + String(err && err.message || err || 'error'));
         });
+        state.sharavozVisiblePending[requestKey] = request.then(function (value) {
+            delete state.sharavozVisiblePending[requestKey];
+            return value;
+        }, function (err) {
+            delete state.sharavozVisiblePending[requestKey];
+            throw err;
+        });
+        return state.sharavozVisiblePending[requestKey];
     }
 
     /* Строки видимых каналов красим до выбора. */
