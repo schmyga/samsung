@@ -1049,6 +1049,26 @@ function epg_schedule_now($data)
     return $data;
 }
 
+function epg_global_schedule_write($source, $rows)
+{
+    if ($source === '' || !$rows) return;
+    $dir = data_dir() . '/epg-now';
+    if (!is_dir($dir)) @mkdir($dir, 0775, true);
+    $file = $dir . '/' . md5($source) . '.json';
+    $lock = @fopen($file . '.lock', 'c');
+    if ($lock) @flock($lock, LOCK_EX);
+    $saved = json_read($file, array('channels' => array()));
+    if (!isset($saved['channels']) || !is_array($saved['channels'])) $saved['channels'] = array();
+    foreach ($rows as $row) {
+        $id = (string)($row['channel'] ?? '');
+        if ($id !== '' && !empty($row['programmes'])) $saved['channels'][$id] = $row['programmes'];
+    }
+    $saved['schema'] = 1;
+    $saved['updated'] = time();
+    json_write($file, $saved);
+    if ($lock) { @flock($lock, LOCK_UN); @fclose($lock); }
+}
+
 function epg_now_serve($data, $after = null)
 {
     $data['ok'] = true;
@@ -1189,7 +1209,9 @@ if ($db) {
                 if ($again <= 0 || time() - $again > 20 * 3600) epg_db_ingest($db, $guide, $ids, $names);
                 if ($cronLock) { @flock($cronLock, LOCK_UN); @fclose($cronLock); }
             }
-            epg_now_serve(array('channels' => epg_db_now_rows($db, $guide, $nowChannels), 'storage' => 'snapshot-cron'));
+            $cronRows = epg_db_now_rows($db, $guide, $nowChannels);
+            if ($isSharavozSource) epg_global_schedule_write($source, $cronRows);
+            epg_now_serve(array('channels' => $cronRows, 'storage' => 'snapshot-cron'));
         }
         $rows = $srcAt > 0 ? epg_db_now_rows($db, $guide, $nowChannels) : array();
         if ($rows) {
