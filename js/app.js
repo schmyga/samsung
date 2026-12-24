@@ -524,9 +524,15 @@ var App = (function () {
             var list = [];
             for (var j = 0; j < row.programmes.length; j++) {
                 var p = row.programmes[j];
-                list.push({ start: Number(p.start || 0) * 1000, stop: Number(p.stop || 0) * 1000,
+                var startMs = Number(p.start || 0) * 1000;
+                var stopMs = Number(p.stop || 0) * 1000;
+                /* Вчерашний локальный snapshot остаётся аварийным кэшем, но
+                   завершившиеся передачи никогда не выдаём как актуальные. */
+                if (!stopMs || stopMs <= Date.now()) continue;
+                list.push({ start: startMs, stop: stopMs,
                     title: String(p.title || ''), desc: '' });
             }
+            if (!list.length) continue;
             state.epgCache[channelKey(ch)] = { at: Date.now(), list: list };
             /* Храним now/next и на самом объекте: UI использует его даже если
                составной ключ изменился после асинхронного объединения списков. */
