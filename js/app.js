@@ -1862,6 +1862,7 @@ var App = (function () {
                 body: U.encodeParams({
                     mac: addr.mac || '',
                     id: addr.id || '',
+                    mode: 'archive',
                     source: ch.sourceUrl || '',
                     ids: ids.join(','),
                     names: String(ch.name || '').replace(/[\r\n]+/g, ' ').substring(0, 120),
