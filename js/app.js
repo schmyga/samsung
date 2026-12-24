@@ -560,13 +560,18 @@ var App = (function () {
         /* Каждый M3U сохраняет собственный источник. Запрашиваем группы
            последовательно: Sharavoz и обычные листы никогда не попадают в
            один SQLite guide, а старый Tizen не получает сетевой шторм. */
-        var groups = {}, order = [];
+        var groups = {}, order = [], sharavoz = {};
         for (var i = 0; i < liveItems.length; i++) {
             var ch = liveItems[i];
             var source = String(ch.sourceUrl || '');
             /* Один playlist source обновляем только один раз за сеанс. Если
                Media24 догрузился позже, Sharavoz повторно не запрашивается. */
             if (state.epgNowSources[source]) continue;
+            if (/link-pile\.ch\/iptv\/p\//i.test(source)) {
+                if (!sharavoz[source]) sharavoz[source] = [];
+                sharavoz[source].push(ch);
+                continue;
+            }
             if (!groups[source]) { groups[source] = []; order.push(source); }
             groups[source].push(ch);
         }
@@ -599,6 +604,38 @@ var App = (function () {
             }
         }
         var pos = 0;
+        function loadSharavoz() {
+            var sources = Object.keys(sharavoz), si = 0;
+            function one() {
+                if (si >= sources.length) return Promise.resolve();
+                var src = sources[si++], list = sharavoz[src];
+                state.epgNowSources[src] = true;
+                var body = U.encodeParams({ mac: state.address.mac || '', id: state.address.id || '', source: src });
+                return U.request(base + '/epg-now.php', {
+                    method: 'POST', type: 'json', timeout: 15000,
+                    headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: body
+                }).then(function (data) {
+                    var matched = 0;
+                    if (data && data.ok && data.channels) {
+                        for (var x = 0; x < list.length; x++) {
+                            var item = list[x], schedule = data.channels[String(item.epgId || '')];
+                            if (!schedule || !schedule.length) continue;
+                            merged.channels[U.hash(channelKey(item))] = {
+                                channel: String(item.epgId || ''), icon: '', programmes: schedule
+                            };
+                            matched++;
+                        }
+                        applyEpgNow({ updated: data.updated, channels: merged.channels },
+                            (state.data.live && state.data.live.items) || liveItems);
+                    }
+                    if (U.log) U.log('I', 'epg', 'Sharavoz static · matched=' + matched + '/' + list.length);
+                }, function (err) {
+                    if (U.log) U.log('E', 'epg', 'Sharavoz static failed · ' +
+                        String(err && err.message || err || 'error'));
+                }).then(one);
+            }
+            return one();
+        }
         function next() {
             if (pos >= batches.length) return Promise.resolve(merged);
             var batch = batches[pos++], source = batch.source, items = batch.items;
@@ -641,7 +678,7 @@ var App = (function () {
                     ' failed · ' + String(err && err.message || err || 'error'));
             }).then(next);
         }
-        state.epgNowPending = next().then(function (data) {
+        state.epgNowPending = loadSharavoz().then(next).then(function (data) {
             state.epgNowPending = null;
             state.epgNowReady = true;
             U.storageSet(epgNowStorageKey(), data);
