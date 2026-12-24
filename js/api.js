@@ -609,7 +609,9 @@ var API = (function () {
             items.push({
                 id: 'i' + items.length,
                 name: pending.name,
-                icon: pending.icon,
+                /* Логотип всегда берём из родного tvg-logo плейлиста.
+                   Относительные адреса разрешаем относительно самого M3U. */
+                icon: pending.icon ? absoluteUrl(pending.icon, base) : '',
                 epgId: pending.epgId,
                 streamId: streamIdFromUrl(src),
                 cat: pending.group || U.tr('cat.allChannels'),
