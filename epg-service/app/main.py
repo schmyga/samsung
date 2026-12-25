@@ -149,13 +149,16 @@ def ingest(key: str, url: str) -> None:
                         icon = child_of(elem, "icon")
                         channel_rows.append((key, cid, text_of(elem, "display-name")[:300],
                                              (icon.attrib.get("src", "") if icon is not None else "")[:2000]))
+                    elem.clear()
                 elif tag == "programme":
                     cid = (elem.attrib.get("channel") or "").strip()
                     start, stop = xml_time(elem.attrib.get("start", "")), xml_time(elem.attrib.get("stop", ""))
                     if cid and start and stop > start and stop >= now - 8 * 86400 and start <= now + 4 * 86400:
                         programme_rows.append((key, cid, start, stop, text_of(elem, "title")[:500],
                                                text_of(elem, "sub-title")[:500], text_of(elem, "desc")[:4000]))
-                elem.clear()
+                    # Clear only after the complete parent was read. Child end
+                    # events arrive first; clearing each element erased title text.
+                    elem.clear()
         if not programme_rows:
             raise ValueError("guide contains no current programmes")
         with closing(db()) as con:
