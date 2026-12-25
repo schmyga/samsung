@@ -1,0 +1,258 @@
+import gzip
+import hashlib
+import ipaddress
+import json
+import os
+import socket
+import sqlite3
+import tempfile
+import threading
+import time
+import urllib.parse
+import urllib.request
+import xml.etree.ElementTree as ET
+from contextlib import closing
+from datetime import datetime
+from pathlib import Path
+from typing import Any
+
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
+
+DATA = Path(os.environ.get("EPG_DATA", "/data"))
+DATA.mkdir(parents=True, exist_ok=True)
+DB_PATH = DATA / "epg.sqlite3"
+REFRESH = int(float(os.environ.get("EPG_REFRESH_HOURS", "4")) * 3600)
+MAX_BYTES = int(os.environ.get("EPG_MAX_DOWNLOAD_MB", "512")) * 1024 * 1024
+MAX_CHANNELS = 5000
+jobs: set[str] = set()
+jobs_lock = threading.Lock()
+
+app = FastAPI(title="Androzon EPG", version="1")
+app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["GET", "POST", "OPTIONS"], allow_headers=["*"])
+
+
+def db() -> sqlite3.Connection:
+    con = sqlite3.connect(DB_PATH, timeout=30)
+    con.row_factory = sqlite3.Row
+    con.execute("PRAGMA journal_mode=WAL")
+    con.execute("PRAGMA synchronous=NORMAL")
+    return con
+
+
+def init_db() -> None:
+    with closing(db()) as con:
+        con.executescript("""
+        CREATE TABLE IF NOT EXISTS guides (
+          key TEXT PRIMARY KEY, url TEXT NOT NULL, updated INTEGER NOT NULL DEFAULT 0,
+          attempted INTEGER NOT NULL DEFAULT 0, status TEXT NOT NULL DEFAULT 'new', error TEXT NOT NULL DEFAULT ''
+        );
+        CREATE TABLE IF NOT EXISTS channels (
+          guide TEXT NOT NULL, id TEXT NOT NULL, name TEXT NOT NULL DEFAULT '', icon TEXT NOT NULL DEFAULT '',
+          PRIMARY KEY (guide,id)
+        );
+        CREATE TABLE IF NOT EXISTS programmes (
+          guide TEXT NOT NULL, channel TEXT NOT NULL, start INTEGER NOT NULL, stop INTEGER NOT NULL,
+          title TEXT NOT NULL DEFAULT '', subtitle TEXT NOT NULL DEFAULT '', descr TEXT NOT NULL DEFAULT '',
+          PRIMARY KEY (guide,channel,start)
+        );
+        CREATE INDEX IF NOT EXISTS prog_lookup ON programmes(guide,channel,stop,start);
+        """)
+        con.commit()
+
+
+def guide_key(url: str) -> str:
+    return hashlib.sha256(url.encode()).hexdigest()
+
+
+def public_url(raw: str) -> str:
+    url = str(raw or "").strip()
+    p = urllib.parse.urlsplit(url)
+    if p.scheme not in ("http", "https") or not p.hostname or p.username or p.password:
+        raise ValueError("invalid guide URL")
+    try:
+        infos = socket.getaddrinfo(p.hostname, p.port or (443 if p.scheme == "https" else 80), type=socket.SOCK_STREAM)
+    except OSError as exc:
+        raise ValueError("guide host not found") from exc
+    for info in infos:
+        ip = ipaddress.ip_address(info[4][0])
+        if not ip.is_global:
+            raise ValueError("private guide address denied")
+    return url
+
+
+def xml_time(value: str) -> int:
+    s = (value or "").strip()
+    for fmt in ("%Y%m%d%H%M%S %z", "%Y%m%d%H%M %z", "%Y%m%d%H%M%S", "%Y%m%d%H%M"):
+        try:
+            return int(datetime.strptime(s[: len(datetime.now().strftime(fmt))], fmt).timestamp())
+        except (ValueError, TypeError):
+            pass
+    # XMLTV permits suffixes; normalize the common forms explicitly.
+    try:
+        base, *zone = s.split()
+        fmt = "%Y%m%d%H%M%S" if len(base) >= 14 else "%Y%m%d%H%M"
+        dt = datetime.strptime(base[:14], fmt)
+        if zone and len(zone[0]) == 5:
+            dt = datetime.strptime(base[:14] + " " + zone[0], fmt + " %z")
+        return int(dt.timestamp())
+    except Exception:
+        return 0
+
+
+def text_of(node: ET.Element, tag: str) -> str:
+    child = node.find(tag)
+    return "" if child is None else "".join(child.itertext()).strip()
+
+
+def download(url: str, target: Path) -> None:
+    req = urllib.request.Request(url, headers={"User-Agent": "AndrozonEPG/1.0", "Accept-Encoding": "identity"})
+    total = 0
+    with urllib.request.urlopen(req, timeout=90) as response, target.open("wb") as out:
+        final = public_url(response.geturl())
+        del final
+        while True:
+            chunk = response.read(1024 * 1024)
+            if not chunk:
+                break
+            total += len(chunk)
+            if total > MAX_BYTES:
+                raise ValueError("guide too large")
+            out.write(chunk)
+
+
+def ingest(key: str, url: str) -> None:
+    now = int(time.time())
+    tmp = Path(tempfile.mkstemp(prefix="guide-", dir=DATA)[1])
+    channel_rows: list[tuple[str, str, str, str]] = []
+    programme_rows: list[tuple[str, str, int, int, str, str, str]] = []
+    try:
+        download(url, tmp)
+        with tmp.open("rb") as probe:
+            gz = probe.read(2) == b"\x1f\x8b"
+        stream = gzip.open(tmp, "rb") if gz else tmp.open("rb")
+        with stream:
+            for _, elem in ET.iterparse(stream, events=("end",)):
+                tag = elem.tag.rsplit("}", 1)[-1]
+                if tag == "channel":
+                    cid = (elem.attrib.get("id") or "").strip()
+                    if cid:
+                        icon = elem.find("icon")
+                        channel_rows.append((key, cid, text_of(elem, "display-name")[:300],
+                                             (icon.attrib.get("src", "") if icon is not None else "")[:2000]))
+                elif tag == "programme":
+                    cid = (elem.attrib.get("channel") or "").strip()
+                    start, stop = xml_time(elem.attrib.get("start", "")), xml_time(elem.attrib.get("stop", ""))
+                    if cid and start and stop > start and stop >= now - 8 * 86400 and start <= now + 4 * 86400:
+                        programme_rows.append((key, cid, start, stop, text_of(elem, "title")[:500],
+                                               text_of(elem, "sub-title")[:500], text_of(elem, "desc")[:4000]))
+                elem.clear()
+        if not programme_rows:
+            raise ValueError("guide contains no current programmes")
+        with closing(db()) as con:
+            con.execute("BEGIN IMMEDIATE")
+            con.execute("DELETE FROM channels WHERE guide=?", (key,))
+            con.execute("DELETE FROM programmes WHERE guide=?", (key,))
+            con.executemany("INSERT OR REPLACE INTO channels(guide,id,name,icon) VALUES(?,?,?,?)", channel_rows)
+            con.executemany("INSERT OR REPLACE INTO programmes(guide,channel,start,stop,title,subtitle,descr) VALUES(?,?,?,?,?,?,?)", programme_rows)
+            con.execute("UPDATE guides SET updated=?,attempted=?,status='ready',error='' WHERE key=?", (now, now, key))
+            con.commit()
+    except Exception as exc:
+        with closing(db()) as con:
+            con.execute("UPDATE guides SET attempted=?,status=CASE WHEN updated>0 THEN 'stale' ELSE 'error' END,error=? WHERE key=?",
+                        (now, str(exc)[:500], key))
+            con.commit()
+    finally:
+        tmp.unlink(missing_ok=True)
+        with jobs_lock:
+            jobs.discard(key)
+
+
+def ensure_guide(raw_url: str) -> tuple[str, sqlite3.Row | None]:
+    url = public_url(raw_url)
+    key = guide_key(url)
+    with closing(db()) as con:
+        con.execute("INSERT OR IGNORE INTO guides(key,url) VALUES(?,?)", (key, url))
+        con.commit()
+        row = con.execute("SELECT * FROM guides WHERE key=?", (key,)).fetchone()
+    if row is None or int(row["updated"]) < int(time.time()) - REFRESH:
+        with jobs_lock:
+            if key not in jobs:
+                jobs.add(key)
+                threading.Thread(target=ingest, args=(key, url), daemon=True).start()
+    return key, row
+
+
+def channel_ids(payload: Any) -> list[str]:
+    values = payload if isinstance(payload, list) else []
+    out, seen = [], set()
+    for value in values[:MAX_CHANNELS]:
+        cid = str(value.get("id", "") if isinstance(value, dict) else value).strip()
+        if cid and len(cid) <= 300 and cid not in seen:
+            seen.add(cid); out.append(cid)
+    return out
+
+
+@app.on_event("startup")
+def startup() -> None:
+    init_db()
+
+
+@app.get("/health")
+def health() -> dict[str, Any]:
+    return {"ok": True, "time": int(time.time()), "jobs": len(jobs)}
+
+
+@app.post("/v1/multi")
+async def multi(request: Request) -> JSONResponse:
+    body = await request.json()
+    try:
+        key, guide = ensure_guide(body.get("guide", ""))
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+    ids = channel_ids(body.get("channels"))
+    now = int(time.time())
+    result: dict[str, Any] = {}
+    if ids:
+        with closing(db()) as con:
+            for offset in range(0, len(ids), 500):
+                part = ids[offset:offset + 500]
+                marks = ",".join("?" for _ in part)
+                rows = con.execute(
+                    f"SELECT channel,start,stop,title,subtitle FROM programmes WHERE guide=? AND channel IN ({marks}) AND stop>? ORDER BY channel,start",
+                    [key, *part, now]).fetchall()
+                for row in rows:
+                    cid = row["channel"]
+                    bucket = result.setdefault(cid, [])
+                    if len(bucket) < 2:
+                        bucket.append({"start": row["start"], "stop": row["stop"], "title": row["title"], "subtitle": row["subtitle"]})
+    status = dict(guide) if guide else {"status": "new", "updated": 0}
+    return JSONResponse({"ok": True, "ready": bool(status.get("updated")), "status": status.get("status", "new"),
+                         "updated": status.get("updated", 0), "channels": result}, headers={"Cache-Control": "no-store"})
+
+
+@app.get("/v1/schedule")
+def schedule(guide: str, channel: str, days: int = 7) -> dict[str, Any]:
+    try:
+        key, row = ensure_guide(guide)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+    days = max(1, min(8, int(days)))
+    now = int(time.time())
+    with closing(db()) as con:
+        rows = con.execute("SELECT start,stop,title,subtitle,descr FROM programmes WHERE guide=? AND channel=? AND stop>=? AND start<=? ORDER BY start",
+                           (key, channel[:300], now - days * 86400, now + 3 * 86400)).fetchall()
+    return {"ok": True, "ready": bool(row and row["updated"]), "updated": int(row["updated"] if row else 0),
+            "channel": channel, "programmes": [dict(item) for item in rows]}
+
+
+@app.get("/v1/status")
+def status(guide: str) -> dict[str, Any]:
+    try:
+        key, _ = ensure_guide(guide)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+    with closing(db()) as con:
+        row = con.execute("SELECT updated,attempted,status,error FROM guides WHERE key=?", (key,)).fetchone()
+    return {"ok": True, **(dict(row) if row else {"status": "new"})}
