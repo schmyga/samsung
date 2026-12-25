@@ -101,8 +101,16 @@ def xml_time(value: str) -> int:
         return 0
 
 
+def child_of(node: ET.Element, tag: str) -> ET.Element | None:
+    """XMLTV feeds may put every element in a default namespace."""
+    for child in node:
+        if child.tag.rsplit("}", 1)[-1] == tag:
+            return child
+    return None
+
+
 def text_of(node: ET.Element, tag: str) -> str:
-    child = node.find(tag)
+    child = child_of(node, tag)
     return "" if child is None else "".join(child.itertext()).strip()
 
 
@@ -138,7 +146,7 @@ def ingest(key: str, url: str) -> None:
                 if tag == "channel":
                     cid = (elem.attrib.get("id") or "").strip()
                     if cid:
-                        icon = elem.find("icon")
+                        icon = child_of(elem, "icon")
                         channel_rows.append((key, cid, text_of(elem, "display-name")[:300],
                                              (icon.attrib.get("src", "") if icon is not None else "")[:2000]))
                 elif tag == "programme":
