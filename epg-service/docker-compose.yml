@@ -1,0 +1,12 @@
+services:
+  epg:
+    build: .
+    restart: unless-stopped
+    environment:
+      EPG_DATA: /data
+      EPG_REFRESH_HOURS: "4"
+      EPG_MAX_DOWNLOAD_MB: "512"
+    volumes:
+      - ./data:/data
+    ports:
+      - "127.0.0.1:8787:8787"
