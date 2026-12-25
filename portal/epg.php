@@ -1189,16 +1189,7 @@ if ($mode === 'now') {
     }
 }
 
-$fallbackGuide = (string)($_POST['fallback'] ?? $_GET['fallback'] ?? '') === '1';
-if ($fallbackGuide && !preg_match('~^https?://(?:[^/]+\.)?link-pile\.ch/iptv/p/~i', $source)) {
-    /* Второй уровень только для каналов, отсутствующих в родном url-tvg.
-       Клиент сначала применяет M3U/его XMLTV и никогда не заменяет найденное. */
-    $portalSettings = settings_load();
-    $guide = trim((string)($portalSettings['epg_url'] ?? ''));
-    if ($guide === '') $guide = 'http://epg.one/pp.xml.gz';
-} else {
-    $guide = epg_discover($profile, $source);
-}
+$guide = epg_discover($profile, $source);
 if ($guide === '') epg_error(404, 'no_guide');
 
 $pastDays = epg_past_days($ids, $_POST['past'] ?? $_GET['past'] ?? null);

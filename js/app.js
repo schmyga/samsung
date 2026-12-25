@@ -708,21 +708,48 @@ var App = (function () {
         return state.epgNowPending;
     }
 
+    /* Простой M3U-путь: каждый канал получает программу только из url-tvg
+       своего родного плейлиста. Портал в загрузке EPG не участвует. */
+    function loadNativeM3uEpg(liveItems) {
+        var groups = {}, order = [];
+        for (var i = 0; i < liveItems.length; i++) {
+            var ch = liveItems[i], url = String(ch && ch.epgUrl || '');
+            if (!url) continue;
+            if (!groups[url]) { groups[url] = []; order.push(url); }
+            groups[url].push(ch);
+        }
+        var pos = 0;
+        function next() {
+            if (pos >= order.length) return Promise.resolve();
+            var url = order[pos++], list = groups[url];
+            return EPG.load(url, { want: list, timeout: 55000, maxBytes: 67108864,
+                force: true }).then(function (map) {
+                applyMapIcons(map);
+                var matched = 0;
+                for (var n = 0; n < list.length; n++) {
+                    var item = list[n];
+                    var schedule = EPG.forChannel(map, item.epgId, item.name, !!item.epgId);
+                    if (!schedule.length) continue;
+                    state.epgCache[channelKey(item)] = { at: Date.now(), list: schedule };
+                    item.compactEpg = schedule;
+                    item.compactEpgAt = Date.now();
+                    matched++;
+                }
+                if (U.log) U.log('I', 'epg', 'native M3U · matched=' + matched + '/' + list.length);
+            }, function (err) {
+                if (U.log) U.log('E', 'epg', 'native M3U failed · ' + String(err && err.message || err));
+            }).then(next);
+        }
+        return next();
+    }
+
     function scheduleEpgRefresh() {
         if (state.epgRefreshTimer) clearTimeout(state.epgRefreshTimer);
         state.epgRefreshTimer = setTimeout(function refreshCurrentEpg() {
             state.epgRefreshTimer = null;
             var live = (state.data.live && state.data.live.items) || [];
-            var hasSharavoz = false;
-            for (var i = 0; i < live.length; i++) {
-                var source = String(live[i] && live[i].sourceUrl || '');
-                if (/link-pile\.ch\/iptv\/p\//i.test(source)) {
-                    delete state.epgNowSources[source];
-                    hasSharavoz = true;
-                }
-            }
-            if (!hasSharavoz) return;
-            refreshEpgNow(live).catch(function () {}).then(scheduleEpgRefresh);
+            if (!live.length) return;
+            loadNativeM3uEpg(live).catch(function () {}).then(scheduleEpgRefresh);
         }, 20 * 60000);
     }
 
@@ -730,20 +757,11 @@ var App = (function () {
         if (epgWarmP) return epgWarmP;
         var liveItems = (state.data.live && state.data.live.items) || [];
         if (!liveItems.length) return Promise.resolve();
-        /* При старте не запускаем второй полный EPG-проход. Compact snapshot
-           уже содержит now/next, а архив грузится только по выбранному каналу. */
-        loadGuideLogos();
+        /* Логотипы уже пришли из tvg-logo родного M3U. Никакие старые
+           portal/snapshot данные не применяем, чтобы источники не смешивались. */
         preloadLogos(liveItems.slice(0, 20));
-        /* Сначала мгновенно применяем последний компактный снимок. Обновление
-           всех каналов идёт одним серверным запросом и никогда не держит заставку. */
-        applyEpgNow(U.storageGet(epgNowStorageKey(), null), liveItems);
-        /* С этого момента только compact pipeline имеет право обновлять список. */
         state.epgNowReady = true;
-        epgWarmP = ensureAddress().catch(function () {}).then(function () {
-            /* Включая Sharavoz: телевизор никогда не скачивает большой XMLTV,
-               а получает только заранее построенные компактные snapshots. */
-            return refreshEpgNow(liveItems);
-        }).catch(function () {
+        epgWarmP = loadNativeM3uEpg(liveItems).catch(function () {
         }).then(function () {
             epgWarmP = null;
             scheduleEpgRefresh();
@@ -1853,9 +1871,9 @@ var App = (function () {
     function epgDeepFor(ch) {
         if (!ch) return Promise.resolve([]);
         var key = channelKey(ch);
-        /* Архив Sharavoz тоже идёт через готовый серверный индекс одного
-           tvg-id; большой guide.xml на Tizen не загружается никогда. */
-        var proxy = epgProxyUrl();
+        /* Архив берём из того же родного url-tvg. После стартовой загрузки
+           карта уже находится в памяти EPG.load и сетевого запроса нет. */
+        var proxy = xmltvUrlFor(ch);
         if (!proxy) return epgFor(ch);
         var hit = state.epgDeepCache[key];
         if (hit && Date.now() - hit.at < EPG_DEEP_TTL) return Promise.resolve(hit.list);
@@ -1877,28 +1895,11 @@ var App = (function () {
         }
         if (!ids.length) return epgFor(ch);
 
-        var p = ensureAddress().catch(function () { return state.address; }).then(function (addr) {
-            if (!addr || !(addr.mac || addr.id)) {
-                return epgFor(ch).then(function (light) { return { list: light, deep: false }; });
-            }
+        var p = Promise.resolve().then(function () {
             return EPG.load(proxy, {
-                /* ключ только для склейки одновременных запросов одного канала:
-                   кэш уровня EPG здесь нельзя — иначе карта первого канала
-                   подставляется всем остальным и архив «работает» через один */
-                key: 'proxy-deep|' + key,
-                nocache: true,
-                method: 'POST',
-                timeout: 120000,
-                maxBytes: 12582912,
-                headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-                body: U.encodeParams({
-                    mac: addr.mac || '',
-                    id: addr.id || '',
-                    ids: ids.join(','),
-                    names: String(ch.name || '').replace(/[\r\n]+/g, ' ').substring(0, 120),
-                    past: 14,
-                    future: 3
-                })
+                timeout: 55000,
+                maxBytes: 67108864,
+                want: (state.data.live && state.data.live.items) || [ch]
             }).then(function (map) {
                 var list = EPG.forChannel(map, ch.epgId, ch.name, !!ch.epgId);
                 if (!list.length && ch.streamId) list = EPG.forChannel(map, ch.streamId, ch.name);
@@ -2144,6 +2145,14 @@ var App = (function () {
         if (!channels || !channels.length) return Promise.resolve();
         var xtream = !!(state.provider && state.provider.kind === 'xtream');
         var hasProxy = !!epgProxyUrl();
+        if (state.provider && state.provider.kind === 'm3u') {
+            for (var mi = 0; mi < channels.length; mi++) {
+                var mch = channels[mi];
+                var mlist = mch && (mch.compactEpg || (state.epgCache[channelKey(mch)] || {}).list);
+                if (mlist && mlist.length && typeof onChannel === 'function') onChannel(mch, mlist);
+            }
+            return Promise.resolve();
+        }
         if (hasProxy && /link-pile\.ch\/iptv\/p\//i.test(String(channels[0].sourceUrl || ''))) {
             /* Sharavoz полностью прогрет на заставке. После запуска сеть при
                листании не трогаем; при неудаче стартуем без программы. */
