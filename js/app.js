@@ -760,20 +760,27 @@ var App = (function () {
                 if (saved && saved.channels) applyServiceRows(list, saved.channels);
                 var ids = [];
                 for (var n = 0; n < list.length; n++) ids.push(String(list[n].epgId));
-                jobs.push(U.request(api + '/v1/multi', {
-                    method: 'POST', type: 'json', timeout: 8000,
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ guide: guide, channels: ids })
-                }).then(function (data) {
-                    var matched = applyServiceRows(list, data && data.channels);
-                    if (data && data.ready && data.channels) {
-                        U.storageSet(epgServiceCacheKey(guide), {
-                            updated: Number(data.updated || 0), channels: data.channels
-                        });
-                    }
-                    if (U.log) U.log('I', 'epg', 'API multi · matched=' + matched + '/' + list.length +
-                        ' · ' + String(data && data.status || 'error'));
-                }, function (err) {
+                function requestMulti(attempt) {
+                    return U.request(api + '/v1/multi', {
+                        method: 'POST', type: 'json', timeout: 8000,
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ guide: guide, channels: ids })
+                    }).then(function (data) {
+                        if (data && !data.ready && attempt < 10) {
+                            return new Promise(function (resolve) { setTimeout(resolve, 1000); })
+                                .then(function () { return requestMulti(attempt + 1); });
+                        }
+                        var matched = applyServiceRows(list, data && data.channels);
+                        if (data && data.ready && data.channels) {
+                            U.storageSet(epgServiceCacheKey(guide), {
+                                updated: Number(data.updated || 0), channels: data.channels
+                            });
+                        }
+                        if (U.log) U.log('I', 'epg', 'API multi · matched=' + matched + '/' + list.length +
+                            ' · ' + String(data && data.status || 'error'));
+                    });
+                }
+                jobs.push(requestMulti(0).catch(function (err) {
                     if (U.log) U.log('E', 'epg', 'API multi failed · ' + String(err && err.message || err));
                 }));
             })(order[g], groups[order[g]]);
