@@ -1971,13 +1971,14 @@ var App = (function () {
         return out.join(',');
     }
 
-    function prefetchEpgBatch(batch, onChannel) {
+    function prefetchEpgBatch(batch, onChannel, fallback) {
         var proxy = epgProxyUrl();
         var idsParam = epgIdsForList(batch);
         if (!proxy || !idsParam) return Promise.resolve(false);
         return ensureAddress().catch(function () { return state.address; }).then(function (addr) {
             if (!addr || !(addr.mac || addr.id)) return false;
-            var bkey = 'proxy-batch|' + U.hash(idsParam + '|' + epgNamesParam(batch));
+            var bkey = 'proxy-batch|' + (fallback ? 'fallback|' : 'native|') +
+                U.hash(idsParam + '|' + epgNamesParam(batch));
             /* ВАЖНО: want здесь НЕ передаём! Сервер epg.php уже отфильтровал ровно
                запрошенную пачку из 50 каналов (ответ крошечный, ~15–30 КБ). Если
                передать want, клиентский фильтр отбросит передачи каналов, которые
@@ -1992,6 +1993,7 @@ var App = (function () {
                     mac: addr.mac || '',
                     id: addr.id || '',
                     source: batch[0] ? (batch[0].sourceUrl || '') : '',
+                    fallback: fallback ? 1 : 0,
                     ids: idsParam,
                     names: epgNamesParam(batch),
                     past: 1,
@@ -2155,10 +2157,17 @@ var App = (function () {
         if (hasProxy && (state.epgNowPending || state.epgNowReady)) {
             /* Compact snapshot уже наполнил epgCache. Не запускаем старые
                batch/single POST при перерисовке и перемещении по списку. */
+            var fallbackRows = [];
             for (var pi = 0; pi < channels.length; pi++) {
                 var pc = channels[pi], ph = pc && state.epgCache[channelKey(pc)];
-                if (ph && ph.list && typeof onChannel === 'function') onChannel(pc, ph.list);
+                if (ph && ph.list && ph.list.length) {
+                    if (typeof onChannel === 'function') onChannel(pc, ph.list);
+                } else if (pc) fallbackRows.push(pc);
             }
+            /* Родной url-tvg уже обработан стартовым multi-запросом. Только
+               отсутствующие на текущем экране каналы спрашиваем у резервного
+               EPG портала — никогда не заменяем данные самого M3U. */
+            if (fallbackRows.length) return prefetchEpgBatch(fallbackRows.slice(0, 15), onChannel, true);
             return Promise.resolve();
         }
         var shared = !!(hasProxy || xmltvUrlFor(null));
