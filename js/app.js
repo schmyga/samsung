@@ -1832,6 +1832,12 @@ var App = (function () {
         if (!proxy) return epgFor(ch);
         var hit = state.epgDeepCache[key];
         if (hit && Date.now() - hit.at < EPG_DEEP_TTL) return Promise.resolve(hit.list);
+        var diskKey = 'epgArchive.' + U.hash(key);
+        var diskHit = U.storageGet(diskKey, null);
+        if (diskHit && diskHit.at && diskHit.list && Date.now() - diskHit.at < EPG_DEEP_TTL) {
+            state.epgDeepCache[key] = diskHit;
+            return Promise.resolve(diskHit.list);
+        }
         if (state.epgDeepPending[key]) return state.epgDeepPending[key];
 
         var ids = [], seen = {};
@@ -1898,6 +1904,14 @@ var App = (function () {
             if (res.deep) {
                 var cachedAt = res.partial ? (Date.now() - EPG_DEEP_TTL + 45000) : Date.now();
                 state.epgDeepCache[key] = { at: cachedAt, list: res.list };
+                /* arcEPGData-аналог: повторное открытие того же канала не
+                   ждёт сеть и переживает перезапуск приложения. */
+                var diskList = [];
+                for (var di = 0; di < res.list.length; di++) diskList.push({
+                    start: res.list[di].start, stop: res.list[di].stop,
+                    title: String(res.list[di].title || ''), desc: ''
+                });
+                U.storageSet(diskKey, { at: cachedAt, list: diskList });
                 trimDeepCache();
             }
             state.epgDeepPending[key] = null;
@@ -1983,10 +1997,19 @@ var App = (function () {
         });
     }
 
+    function sharavozMultiKey(source) {
+        return 'epgMulti.' + U.hash(String(source || ''));
+    }
+
     function prefetchSharavozStartup(channels) {
         var proxy = epgProxyUrl();
         var idsParam = epgIdsForList(channels);
         if (!proxy || !idsParam || !channels.length) return Promise.resolve(false);
+        var source = String(channels[0].sourceUrl || '');
+        /* Как в Smart IPTV: сначала мгновенно поднимаем локальный epg1/epg2,
+           затем один сетевой multi-запрос обновляет и мерджит данные. */
+        var local = U.storageGet(sharavozMultiKey(source), null);
+        if (local && local.channels) applyEpgNow(local, channels);
         return ensureAddress().catch(function () { return state.address; }).then(function (addr) {
             return epgProxyLoad(proxy, {
                 key: 'sharavoz-start|' + U.hash(String(channels[0].sourceUrl || '') + '|' + idsParam),
@@ -2003,6 +2026,7 @@ var App = (function () {
             }).then(function (map) {
                 applyMapIcons(map);
                 var matched = 0;
+                var snapshot = { updated: Math.floor(Date.now() / 1000), channels: {} };
                 for (var i = 0; i < channels.length; i++) {
                     var ch = channels[i];
                     var list = EPG.forChannel(map, ch.epgId, ch.name, !!ch.epgId);
@@ -2011,8 +2035,18 @@ var App = (function () {
                     ch.compactEpg = list;
                     ch.compactEpgAt = Date.now();
                     if (ch.epgId) state.epgNowById[String(ch.epgId)] = { at: Date.now(), list: list };
+                    var compact = [], now = Date.now();
+                    for (var p = 0; p < list.length && compact.length < 2; p++) {
+                        if (list[p].stop <= now) continue;
+                        compact.push({ start: Math.floor(list[p].start / 1000),
+                            stop: Math.floor(list[p].stop / 1000), title: String(list[p].title || '') });
+                    }
+                    if (compact.length && ch.epgId) snapshot.channels[String(ch.epgId)] = {
+                        channel: String(ch.epgId), icon: '', programmes: compact
+                    };
                     matched++;
                 }
+                if (Object.keys(snapshot.channels).length) U.storageSet(sharavozMultiKey(source), snapshot);
                 if (U.log) U.log('I', 'epg', 'Sharavoz startup · matched=' + matched + '/' + channels.length);
                 return matched > 0;
             });
