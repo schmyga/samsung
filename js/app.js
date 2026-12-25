@@ -708,39 +708,77 @@ var App = (function () {
         return state.epgNowPending;
     }
 
-    /* Простой M3U-путь: каждый канал получает программу только из url-tvg
-       своего родного плейлиста. Портал в загрузке EPG не участвует. */
+    /* Smart-IPTV-путь: один compact multi-запрос на все tvg-id каждого
+       родного url-tvg. XMLTV скачивает и индексирует постоянный VPS worker;
+       телевизор никогда не получает большой XML-файл. */
+    function epgServiceUrl() {
+        return String(window.ANDROZON.epgApi || '').replace(/\/+$/, '');
+    }
+
+    function epgServiceCacheKey(guide) {
+        return 'epgService.' + U.hash(String(guide || ''));
+    }
+
+    function applyServiceRows(list, rows) {
+        rows = rows || {};
+        var matched = 0, now = Date.now();
+        for (var i = 0; i < list.length; i++) {
+            var ch = list[i], raw = rows[String(ch.epgId || '')];
+            if (!raw || !raw.length) continue;
+            var schedule = [];
+            for (var p = 0; p < raw.length; p++) {
+                var start = Number(raw[p].start || 0) * 1000;
+                var stop = Number(raw[p].stop || 0) * 1000;
+                if (!stop || stop <= now) continue;
+                schedule.push({ start: start, stop: stop,
+                    title: String(raw[p].title || ''), desc: String(raw[p].subtitle || '') });
+            }
+            if (!schedule.length) continue;
+            state.epgCache[channelKey(ch)] = { at: now, list: schedule };
+            ch.compactEpg = schedule;
+            ch.compactEpgAt = now;
+            if (ch.epgId) state.epgNowById[String(ch.epgId)] = { at: now, list: schedule };
+            matched++;
+        }
+        return matched;
+    }
+
     function loadNativeM3uEpg(liveItems) {
+        var api = epgServiceUrl();
+        if (!api) return Promise.resolve();
         var groups = {}, order = [];
         for (var i = 0; i < liveItems.length; i++) {
             var ch = liveItems[i], url = String(ch && ch.epgUrl || '');
-            if (!url) continue;
+            if (!url || !ch.epgId) continue;
             if (!groups[url]) { groups[url] = []; order.push(url); }
             groups[url].push(ch);
         }
-        var pos = 0;
-        function next() {
-            if (pos >= order.length) return Promise.resolve();
-            var url = order[pos++], list = groups[url];
-            return EPG.load(url, { want: list, timeout: 55000, maxBytes: 67108864,
-                force: true }).then(function (map) {
-                applyMapIcons(map);
-                var matched = 0;
-                for (var n = 0; n < list.length; n++) {
-                    var item = list[n];
-                    var schedule = EPG.forChannel(map, item.epgId, item.name, !!item.epgId);
-                    if (!schedule.length) continue;
-                    state.epgCache[channelKey(item)] = { at: Date.now(), list: schedule };
-                    item.compactEpg = schedule;
-                    item.compactEpgAt = Date.now();
-                    matched++;
-                }
-                if (U.log) U.log('I', 'epg', 'native M3U · matched=' + matched + '/' + list.length);
-            }, function (err) {
-                if (U.log) U.log('E', 'epg', 'native M3U failed · ' + String(err && err.message || err));
-            }).then(next);
+        var jobs = [];
+        for (var g = 0; g < order.length; g++) {
+            (function (guide, list) {
+                var saved = U.storageGet(epgServiceCacheKey(guide), null);
+                if (saved && saved.channels) applyServiceRows(list, saved.channels);
+                var ids = [];
+                for (var n = 0; n < list.length; n++) ids.push(String(list[n].epgId));
+                jobs.push(U.request(api + '/v1/multi', {
+                    method: 'POST', type: 'json', timeout: 8000,
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ guide: guide, channels: ids })
+                }).then(function (data) {
+                    var matched = applyServiceRows(list, data && data.channels);
+                    if (data && data.ready && data.channels) {
+                        U.storageSet(epgServiceCacheKey(guide), {
+                            updated: Number(data.updated || 0), channels: data.channels
+                        });
+                    }
+                    if (U.log) U.log('I', 'epg', 'API multi · matched=' + matched + '/' + list.length +
+                        ' · ' + String(data && data.status || 'error'));
+                }, function (err) {
+                    if (U.log) U.log('E', 'epg', 'API multi failed · ' + String(err && err.message || err));
+                }));
+            })(order[g], groups[order[g]]);
         }
-        return next();
+        return Promise.all(jobs);
     }
 
     function scheduleEpgRefresh() {
@@ -1871,10 +1909,11 @@ var App = (function () {
     function epgDeepFor(ch) {
         if (!ch) return Promise.resolve([]);
         var key = channelKey(ch);
-        /* Архив берём из того же родного url-tvg. После стартовой загрузки
-           карта уже находится в памяти EPG.load и сетевого запроса нет. */
-        var proxy = xmltvUrlFor(ch);
-        if (!proxy) return epgFor(ch);
+        /* Расписание выбранного канала читается из готового VPS-индекса.
+           Наличие EPG не зависит от поддержки воспроизведения архива. */
+        var guide = xmltvUrlFor(ch);
+        var proxy = epgServiceUrl();
+        if (!proxy || !guide || !ch.epgId) return epgFor(ch);
         var hit = state.epgDeepCache[key];
         if (hit && Date.now() - hit.at < EPG_DEEP_TTL) return Promise.resolve(hit.list);
         var diskKey = 'epgArchive.' + U.hash(key);
@@ -1895,37 +1934,23 @@ var App = (function () {
         }
         if (!ids.length) return epgFor(ch);
 
-        var p = Promise.resolve().then(function () {
-            return EPG.load(proxy, {
-                timeout: 55000,
-                maxBytes: 67108864,
-                want: (state.data.live && state.data.live.items) || [ch]
-            }).then(function (map) {
-                var list = EPG.forChannel(map, ch.epgId, ch.name, !!ch.epgId);
-                if (!list.length && ch.streamId) list = EPG.forChannel(map, ch.streamId, ch.name);
-                if (!list.length && ch.id) list = EPG.forChannel(map, ch.id, ch.name);
-                if (!ch.icon) {
-                    var icon = EPG.iconFor(map, ids, ch.name);
-                    if (icon) {
-                        ch.icon = icon;
-                        if (window.UI && UI.refreshLogos) UI.refreshLogos();
-                    }
-                }
-                if (!list.length) {
-                    return epgFor(ch).then(function (light) { return { list: light, deep: false }; });
-                }
-                /* Портал в первые пару минут после простоя мог отдать только
-                   будущее («на сегодня и завтра»), пока в фоне догружает гид:
-                   если самой ранней передаче меньше 6 часов назад — не морозим
-                   кэш на 6 часов, а ставим короткий TTL 45 с, чтобы при следующем
-                   открытии гида подтянулось всё EPG с архивом. */
-                var now = Date.now();
-                var earliest = list[0] ? list[0].start : now;
-                var hasHistory = earliest < now - 6 * 3600000;
-                return { list: list, deep: true, partial: !hasHistory };
-            }).catch(function () {
-                return epgFor(ch).then(function (light) { return { list: light, deep: false }; });
+        var p = U.request(proxy + '/v1/schedule?guide=' + encodeURIComponent(guide) +
+            '&channel=' + encodeURIComponent(String(ch.epgId)) + '&days=7', {
+            type: 'json', timeout: 8000
+        }).then(function (data) {
+            var raw = data && data.programmes || [], list = [];
+            for (var ri = 0; ri < raw.length; ri++) list.push({
+                start: Number(raw[ri].start || 0) * 1000,
+                stop: Number(raw[ri].stop || 0) * 1000,
+                title: String(raw[ri].title || ''),
+                desc: String(raw[ri].descr || raw[ri].subtitle || '')
             });
+            if (!list.length) {
+                return epgFor(ch).then(function (light) { return { list: light, deep: false }; });
+            }
+            return { list: list, deep: true, partial: false };
+        }).catch(function () {
+            return epgFor(ch).then(function (light) { return { list: light, deep: false }; });
         });
 
         state.epgDeepPending[key] = p.then(function (res) {

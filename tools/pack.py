@@ -5,7 +5,7 @@ import zipfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 NAME = "AndrozonTV"
-EXCLUDE_DIRS = {"dev", "portal", "tools", "dist", "docs", "build", ".git", ".settings"}
+EXCLUDE_DIRS = {"dev", "portal", "tools", "dist", "docs", "build", "epg-service", ".git", ".settings"}
 EXCLUDE_FILES = {"README.md", "boot.wav", "splash-logo.jpg"}
 
 
