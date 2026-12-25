@@ -154,8 +154,14 @@ def ingest(key: str, url: str) -> None:
                     cid = (elem.attrib.get("channel") or "").strip()
                     start, stop = xml_time(elem.attrib.get("start", "")), xml_time(elem.attrib.get("stop", ""))
                     if cid and start and stop > start and stop >= now - 8 * 86400 and start <= now + 4 * 86400:
-                        programme_rows.append((key, cid, start, stop, text_of(elem, "title")[:500],
-                                               text_of(elem, "sub-title")[:500], text_of(elem, "desc")[:4000]))
+                        title = text_of(elem, "title")[:500]
+                        subtitle = text_of(elem, "sub-title")[:500]
+                        descr = text_of(elem, "desc")[:4000]
+                        # Never send a time-only row. Some XMLTV sources omit
+                        # title but still provide subtitle or description.
+                        if not title:
+                            title = subtitle or descr[:160] or "Программа"
+                        programme_rows.append((key, cid, start, stop, title, subtitle, descr))
                     # Clear only after the complete parent was read. Child end
                     # events arrive first; clearing each element erased title text.
                     elem.clear()
