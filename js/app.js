@@ -716,7 +716,8 @@ var App = (function () {
     }
 
     function epgServiceCacheKey(guide) {
-        return 'epgService.' + U.hash(String(guide || ''));
+        /* v2 invalidates snapshots created while the worker erased XML child text. */
+        return 'epgService2.' + U.hash(String(guide || ''));
     }
 
     function applyServiceRows(list, rows) {
@@ -1923,7 +1924,8 @@ var App = (function () {
         if (!proxy || !guide || !ch.epgId) return epgFor(ch);
         var hit = state.epgDeepCache[key];
         if (hit && Date.now() - hit.at < EPG_DEEP_TTL) return Promise.resolve(hit.list);
-        var diskKey = 'epgArchive.' + U.hash(key);
+        /* v2 ignores archive rows cached before XMLTV titles were fixed. */
+        var diskKey = 'epgArchive2.' + U.hash(key);
         var diskHit = U.storageGet(diskKey, null);
         if (diskHit && diskHit.at && diskHit.list && Date.now() - diskHit.at < EPG_DEEP_TTL) {
             state.epgDeepCache[key] = diskHit;
