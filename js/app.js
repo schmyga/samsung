@@ -29,6 +29,7 @@ var App = (function () {
         address: { mac: '', id: '' },
         addressPending: null,
         epgDiscovery: null,
+        epgRefreshTimer: null,
         macTimer: null,
         liveCtx: null,
         catchupCtx: null,
@@ -707,6 +708,24 @@ var App = (function () {
         return state.epgNowPending;
     }
 
+    function scheduleEpgRefresh() {
+        if (state.epgRefreshTimer) clearTimeout(state.epgRefreshTimer);
+        state.epgRefreshTimer = setTimeout(function refreshCurrentEpg() {
+            state.epgRefreshTimer = null;
+            var live = (state.data.live && state.data.live.items) || [];
+            var hasSharavoz = false;
+            for (var i = 0; i < live.length; i++) {
+                var source = String(live[i] && live[i].sourceUrl || '');
+                if (/link-pile\.ch\/iptv\/p\//i.test(source)) {
+                    delete state.epgNowSources[source];
+                    hasSharavoz = true;
+                }
+            }
+            if (!hasSharavoz) return;
+            refreshEpgNow(live).catch(function () {}).then(scheduleEpgRefresh);
+        }, 20 * 60000);
+    }
+
     function warmEpgData() {
         if (epgWarmP) return epgWarmP;
         var liveItems = (state.data.live && state.data.live.items) || [];
@@ -727,6 +746,7 @@ var App = (function () {
         }).catch(function () {
         }).then(function () {
             epgWarmP = null;
+            scheduleEpgRefresh();
         });
         return epgWarmP;
     }
@@ -1394,6 +1414,8 @@ var App = (function () {
 
     function resetData() {
         state.epgDiscovery = null;
+        if (state.epgRefreshTimer) clearTimeout(state.epgRefreshTimer);
+        state.epgRefreshTimer = null;
         state.data = { live: null, movies: null, series: null };
         state.pending = {};
         state.catState = {};
@@ -1676,17 +1698,22 @@ var App = (function () {
 
     function epgFor(ch) {
         if (!ch) return Promise.resolve([]);
+        /* Возраст получения не делает расписание неверным. Пока в compact
+           есть ещё не закончившаяся передача, наведение не должно заменять
+           уже нарисованную строку на «Нет программы». */
         if (ch.compactEpg && ch.compactEpg.length &&
-            Date.now() - Number(ch.compactEpgAt || 0) < 25 * 60000) {
+            ch.compactEpg[ch.compactEpg.length - 1].stop > Date.now()) {
             return Promise.resolve(ch.compactEpg);
         }
         var stable = state.epgNowById[String(ch.epgId || '')];
-        if (stable && stable.list && Date.now() - stable.at < 25 * 60000) {
+        if (stable && stable.list && stable.list.length &&
+            stable.list[stable.list.length - 1].stop > Date.now()) {
             return Promise.resolve(stable.list);
         }
         var key = channelKey(ch);
         var cached = state.epgCache[key];
-        if (cached && Date.now() - cached.at < 25 * 60000) return Promise.resolve(cached.list);
+        if (cached && cached.list && cached.list.length &&
+            cached.list[cached.list.length - 1].stop > Date.now()) return Promise.resolve(cached.list);
         if (state.epgPending[key]) return state.epgPending[key];
 
         /* Списку каналов служит единый compact now/next. Пока он прогревается
