@@ -5,6 +5,7 @@ services:
     environment:
       EPG_DATA: /data
       EPG_REFRESH_HOURS: "4"
+      EPG_FALLBACK_GUIDE: "http://iptv-content.rv77.pw/guide.xml"
       EPG_MAX_DOWNLOAD_MB: "512"
     volumes:
       - ./data:/data
