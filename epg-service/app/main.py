@@ -14,7 +14,7 @@ import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
 from contextlib import closing
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -99,20 +99,17 @@ def public_url(raw: str) -> str:
 
 
 def xml_time(value: str) -> int:
+    """Parse XMLTV timestamps without losing their explicit UTC offset."""
     s = (value or "").strip()
-    for fmt in ("%Y%m%d%H%M%S %z", "%Y%m%d%H%M %z", "%Y%m%d%H%M%S", "%Y%m%d%H%M"):
-        try:
-            return int(datetime.strptime(s[: len(datetime.now().strftime(fmt))], fmt).timestamp())
-        except (ValueError, TypeError):
-            pass
-    # XMLTV permits suffixes; normalize the common forms explicitly.
     try:
-        base, *zone = s.split()
-        fmt = "%Y%m%d%H%M%S" if len(base) >= 14 else "%Y%m%d%H%M"
-        dt = datetime.strptime(base[:14], fmt)
-        if zone and len(zone[0]) == 5:
-            dt = datetime.strptime(base[:14] + " " + zone[0], fmt + " %z")
-        return int(dt.timestamp())
+        parts = s.split()
+        base = parts[0]
+        digits = base[:14] if len(base) >= 14 else base[:12]
+        fmt = "%Y%m%d%H%M%S" if len(digits) == 14 else "%Y%m%d%H%M"
+        if len(parts) > 1 and re.fullmatch(r"[+-]\d{4}", parts[1]):
+            return int(datetime.strptime(digits + " " + parts[1], fmt + " %z").timestamp())
+        # XMLTV without an offset is treated as UTC, matching the worker host.
+        return int(datetime.strptime(digits, fmt).replace(tzinfo=timezone.utc).timestamp())
     except Exception:
         return 0
 
@@ -271,8 +268,13 @@ async def multi(request: Request) -> JSONResponse:
     with closing(db()) as con:
         available = {row["id"]: row for row in con.execute(
             "SELECT id,name,icon FROM channels WHERE guide=?", (key,)).fetchall()}
-        name_rows = con.execute("SELECT name,channel FROM channel_names WHERE guide=?", (key,)).fetchall()
+        name_rows = con.execute(
+            "SELECT n.name,n.channel,COALESCE(MAX(p.stop),0) latest "
+            "FROM channel_names n LEFT JOIN programmes p ON p.guide=n.guide AND p.channel=n.channel "
+            "WHERE n.guide=? GROUP BY n.name,n.channel ORDER BY latest DESC", (key,)).fetchall()
         by_name: dict[str, str] = {}
+        # Duplicate XMLTV display names are common. Prefer the channel ID whose
+        # schedule extends furthest, not an obsolete duplicate with week-old EPG.
         for row in name_rows:
             by_name.setdefault(row["name"], row["channel"])
         resolved: dict[str, list[str]] = {}
@@ -318,8 +320,11 @@ def schedule(guide: str, channel: str = "", name: str = "", days: int = 7) -> di
     with closing(db()) as con:
         resolved = channel[:300]
         if not resolved and name:
-            found = con.execute("SELECT channel FROM channel_names WHERE guide=? AND name=? LIMIT 1",
-                                (key, norm_name(name)[:300])).fetchone()
+            found = con.execute(
+                "SELECT n.channel,COALESCE(MAX(p.stop),0) latest FROM channel_names n "
+                "LEFT JOIN programmes p ON p.guide=n.guide AND p.channel=n.channel "
+                "WHERE n.guide=? AND n.name=? GROUP BY n.channel ORDER BY latest DESC LIMIT 1",
+                (key, norm_name(name)[:300])).fetchone()
             resolved = str(found["channel"]) if found else ""
         rows = con.execute("SELECT start,stop,title,subtitle,descr FROM programmes WHERE guide=? AND channel=? AND stop>=? AND start<=? ORDER BY start",
                            (key, resolved, now - days * 86400, now + 3 * 86400)).fetchall()
