@@ -13,7 +13,7 @@ def collect():
     for base, dirs, names in os.walk(ROOT):
         dirs[:] = sorted(d for d in dirs if d not in EXCLUDE_DIRS)
         for name in sorted(names):
-            if name in EXCLUDE_FILES or name.endswith(".py"):
+            if name in EXCLUDE_FILES or name.endswith((".py", ".wgt")):
                 continue
             full = os.path.join(base, name)
             rel = os.path.relpath(full, ROOT).replace("\\", "/")

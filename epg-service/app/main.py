@@ -80,7 +80,16 @@ def norm_name(value: str) -> str:
     # variants are distinct channels and must never donate their EPG/logo.
     value = re.sub(r"\([^)]*(?:hd|sd|4k|uhd|fhd|hevc|orig|ориг)[^)]*\)", " ", value)
     value = re.sub(r"\b(?:fhd|uhd|hd|sd|4k|hevc|h\.?26[45]|50fps|60fps|orig|ориг)\b", " ", value)
+    # Providers sometimes spell the base feed as "+0". It is an alias of the
+    # unsuffixed channel; non-zero timeshift feeds remain distinct.
+    value = re.sub(r"(?:\(\s*)?\+0(?:\s*\))?(?:\s|$)", " ", value)
     return re.sub(r"[^a-zа-я0-9]+", "", value)
+
+
+def base_norm_name(value: str) -> str:
+    """Name of the parent feed for a stale +2/+4/+7 XMLTV channel."""
+    clean = re.sub(r"(?:\(\s*)?[+\-]\d{1,2}(?:\s*\))?(?:\s|$)", " ", str(value or ""))
+    return norm_name(clean)
 
 
 def public_url(raw: str) -> str:
@@ -283,12 +292,17 @@ async def multi(request: Request) -> JSONResponse:
         for request_row in requests:
             cid = request_row["id"] if request_row["id"] in available else ""
             named = by_name.get(norm_name(request_row["name"]), "") if request_row["name"] else ""
-            # Keep an exact current tvg-id authoritative. If that ID is an
-            # abandoned duplicate, however, use the same-name channel whose
-            # guide is current; otherwise now/next stays empty forever.
-            if named and (not cid or (latest_by_id.get(cid, 0) < now and
-                                      latest_by_id.get(named, 0) > latest_by_id.get(cid, 0))):
-                cid = named
+            parent = by_name.get(base_norm_name(request_row["name"]), "") if request_row["name"] else ""
+            # A number of epg.one timeshift IDs remain in XMLTV after their
+            # programmes stopped being maintained. Prefer the exact feed while
+            # it is current; otherwise use the current parent (+0/base) feed.
+            candidates = [item for item in (cid, named, parent) if item]
+            if candidates:
+                if cid and latest_by_id.get(cid, 0) >= now:
+                    pass  # a current exact tvg-id remains authoritative
+                else:
+                    current = [item for item in candidates if latest_by_id.get(item, 0) >= now]
+                    cid = max(current or candidates, key=lambda item: latest_by_id.get(item, 0))
             if not cid:
                 continue
             resolved.setdefault(cid, []).append(request_row["key"])
@@ -332,14 +346,22 @@ def schedule(guide: str, channel: str = "", name: str = "", days: int = 7) -> di
                                 (key, resolved)).fetchone()
             exact_latest = int(exact["latest"] or 0) if exact else 0
         if name:
-            found = con.execute(
+            norms = list(dict.fromkeys((norm_name(name)[:300], base_norm_name(name)[:300])))
+            marks = ",".join("?" for _ in norms)
+            found_rows = con.execute(
                 "SELECT n.channel,COALESCE(MAX(p.stop),0) latest FROM channel_names n "
                 "LEFT JOIN programmes p ON p.guide=n.guide AND p.channel=n.channel "
-                "WHERE n.guide=? AND n.name=? GROUP BY n.channel ORDER BY latest DESC LIMIT 1",
-                (key, norm_name(name)[:300])).fetchone()
-            named_latest = int(found["latest"] or 0) if found else 0
-            if found and (not resolved or (exact_latest < now and named_latest > exact_latest)):
-                resolved = str(found["channel"])
+                f"WHERE n.guide=? AND n.name IN ({marks}) GROUP BY n.channel ORDER BY latest DESC",
+                [key, *norms]).fetchall()
+            candidates = [(resolved, exact_latest)] if resolved else []
+            candidates.extend((str(found["channel"]), int(found["latest"] or 0)) for found in found_rows)
+            if candidates:
+                if not (resolved and exact_latest >= now):
+                    current = [item for item in candidates if item[1] >= now]
+                    # Never present a week-old dead XMLTV channel as a valid
+                    # archive. A current parent feed is useful; stale-only data
+                    # is not and caused the misleading "19 December" guides.
+                    resolved = max(current, key=lambda item: item[1])[0] if current else ""
         rows = con.execute("SELECT start,stop,title,subtitle,descr FROM programmes WHERE guide=? AND channel=? AND stop>=? AND start<=? ORDER BY start",
                            (key, resolved, now - days * 86400, now + 3 * 86400)).fetchall()
     return {"ok": True, "ready": bool(row and row["updated"]), "updated": int(row["updated"] if row else 0),
