@@ -735,8 +735,7 @@ var App = (function () {
                 var stop = Number(raw[p].stop || 0) * 1000;
                 if (!stop || stop <= now) continue;
                 schedule.push({ start: start, stop: stop,
-                    title: String(raw[p].title || ''), desc: String(raw[p].subtitle || ''),
-                    fallbackEpg: !!raw[p].fallback });
+                    title: String(raw[p].title || ''), desc: String(raw[p].subtitle || '') });
             }
             if (!schedule.length) continue;
             state.epgCache[channelKey(ch)] = { at: now, list: schedule };
@@ -1919,6 +1918,24 @@ var App = (function () {
         for (var i = 0; i < keys.length - EPG_DEEP_MAX; i++) delete state.epgDeepCache[keys[i]];
     }
 
+    /* Если родной EPG временно не содержит канал, это не отменяет архив,
+       обещанный самим M3U. Показываем нейтральные часовые интервалы: зритель
+       может открыть нужный час, но приложение не выдумывает названия передач. */
+    function hourlyArchiveFallback(ch) {
+        if (!canCatchup(ch)) return [];
+        var days = parseInt(ch.archive || ch.catchupDays || 1, 10);
+        days = Math.max(1, Math.min(8, isNaN(days) ? 1 : days));
+        var now = Date.now(), edge = new Date(now);
+        edge.setMinutes(0, 0, 0);
+        var first = edge.getTime() - days * 86400000;
+        var out = [];
+        for (var start = first; start <= edge.getTime(); start += 3600000) {
+            out.push({ start: start, stop: start + 3600000,
+                title: T('epg.noData'), desc: '', hourlyFallback: true });
+        }
+        return out;
+    }
+
     /* Архив одного канала: тот же портал, но с past=14 — вся накопленная
        история. Список каналов грузит только текущую и следующая передачу,
        поэтому старт быстрый. */
@@ -1934,7 +1951,7 @@ var App = (function () {
         if (hit && Date.now() - hit.at < EPG_DEEP_TTL) return Promise.resolve(hit.list);
         /* v2 ignores archive rows cached before XMLTV titles were fixed. */
         /* v3 invalidates schedules that may point at an obsolete duplicate ID. */
-        var diskKey = 'epgArchive6.' + U.hash(key);
+        var diskKey = 'epgArchive7.' + U.hash(key);
         var diskHit = U.storageGet(diskKey, null);
         if (diskHit && diskHit.at && diskHit.list && Date.now() - diskHit.at < EPG_DEEP_TTL) {
             state.epgDeepCache[key] = diskHit;
@@ -1952,15 +1969,22 @@ var App = (function () {
                 start: Number(raw[ri].start || 0) * 1000,
                 stop: Number(raw[ri].stop || 0) * 1000,
                 title: String(raw[ri].title || ''),
-                desc: String(raw[ri].descr || raw[ri].subtitle || ''),
-                fallbackEpg: !!(raw[ri].fallback || (data && data.fallback))
+                desc: String(raw[ri].descr || raw[ri].subtitle || '')
             });
             if (!list.length) {
-                return epgFor(ch).then(function (light) { return { list: light, deep: false }; });
+                return epgFor(ch).then(function (light) {
+                    var hourly = (!light || !light.length) ? hourlyArchiveFallback(ch) : [];
+                    return { list: (light && light.length) ? light : hourly,
+                        deep: !!hourly.length, partial: !!hourly.length };
+                });
             }
             return { list: list, deep: true, partial: false };
         }).catch(function () {
-            return epgFor(ch).then(function (light) { return { list: light, deep: false }; });
+            return epgFor(ch).then(function (light) {
+                var hourly = (!light || !light.length) ? hourlyArchiveFallback(ch) : [];
+                return { list: (light && light.length) ? light : hourly,
+                    deep: !!hourly.length, partial: !!hourly.length };
+            });
         });
 
         state.epgDeepPending[key] = p.then(function (res) {
@@ -1972,8 +1996,7 @@ var App = (function () {
                 var diskList = [];
                 for (var di = 0; di < res.list.length; di++) diskList.push({
                     start: res.list[di].start, stop: res.list[di].stop,
-                    title: String(res.list[di].title || ''), desc: '',
-                    fallbackEpg: !!res.list[di].fallbackEpg
+                    title: String(res.list[di].title || ''), desc: ''
                 });
                 U.storageSet(diskKey, { at: cachedAt, list: diskList });
                 trimDeepCache();
@@ -3033,12 +3056,6 @@ var App = (function () {
 
     function playCatchup(channel, prog, fromTs, list, silent, schedule) {
         if (!channel || !prog) return;
-        /* Reserve Sharavoz EPG may describe a similarly named channel but is
-           not authoritative for another provider's archive timestamps. */
-        if (prog.fallbackEpg) {
-            UI.toast(T('epg.noArchive'), true);
-            return;
-        }
         var liveItems = list && list.length ? list : ((state.liveCtx && state.liveCtx.list) || items('live') || []);
         state.liveCtx = { list: liveItems, id: channel.id };
         state.now = { key: '', live: false, catchup: true };
