@@ -830,6 +830,15 @@ var API = (function () {
         var durMin = Math.max(1, Math.round(durSec / 60));
         var sUnix = Math.floor(prog.start / 1000);
         var eUnix = Math.floor(prog.stop / 1000);
+        /* mylistbest/uplist archive timestamps are interpreted by that server
+           as local wall-clock values rather than UTC Unix time. Compensate by
+           the TV timezone (CET is -3600 here), without shifting displayed EPG. */
+        var sourceUrl = String(channel.sourceUrl || '');
+        if (/mylistbest\.com\/playlists\/uplist\//i.test(sourceUrl)) {
+            var localShift = new Date(prog.start).getTimezoneOffset() * 60;
+            sUnix += localShift;
+            eUnix += localShift;
+        }
         var src = String(channel.catchupSource || '').replace(/&amp;/gi, '&');
         var baseUrl = String(channel.url || '');
         var q = baseUrl.indexOf('?') >= 0 ? '&' : '?';
