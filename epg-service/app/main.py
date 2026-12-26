@@ -83,7 +83,14 @@ def norm_name(value: str) -> str:
     # Providers sometimes spell the base feed as "+0". It is an alias of the
     # unsuffixed channel; non-zero timeshift feeds remain distinct.
     value = re.sub(r"(?:\(\s*)?\+0(?:\s*\))?(?:\s|$)", " ", value)
-    return re.sub(r"[^a-zа-я0-9]+", "", value)
+    normalized = re.sub(r"[^a-zа-я0-9]+", "", value)
+    # The same station is variously labelled with Cyrillic letters, Latin
+    # transliteration, or Latin look-alikes in epg.one (РЕН ТВ / REN TV /
+    # PEH TB). Keep an optional timeshift suffix while joining those aliases.
+    ren = re.fullmatch(r"(?:рентв|rentv|pehtb)(\d{1,2})?", normalized)
+    if ren:
+        return "rentv" + (ren.group(1) or "")
+    return normalized
 
 
 def base_norm_name(value: str) -> str:

@@ -835,7 +835,10 @@ var API = (function () {
            the TV timezone (CET is -3600 here), without shifting displayed EPG. */
         var sourceUrl = String(channel.sourceUrl || '');
         if (/mylistbest\.com\/playlists\/uplist\//i.test(sourceUrl)) {
-            var localShift = new Date(prog.start).getTimezoneOffset() * 60;
+            /* getTimezoneOffset is negative east of UTC. This server needs
+               the local wall-clock value encoded as Unix seconds, therefore
+               invert the browser offset (CET: +3600), not add it. */
+            var localShift = -new Date(prog.start).getTimezoneOffset() * 60;
             sUnix += localShift;
             eUnix += localShift;
         }
