@@ -720,11 +720,14 @@ var App = (function () {
         return 'epgService2.' + U.hash(String(guide || ''));
     }
 
-    function applyServiceRows(list, rows) {
+    function applyServiceRows(list, rows, logos) {
         rows = rows || {};
+        logos = logos || {};
         var matched = 0, now = Date.now();
         for (var i = 0; i < list.length; i++) {
-            var ch = list[i], raw = rows[String(ch.epgId || '')];
+            var ch = list[i], resultKey = U.hash(channelKey(ch));
+            var raw = rows[resultKey] || rows[String(ch.epgId || '')];
+            if (!ch.icon && logos[resultKey]) ch.icon = logos[resultKey];
             if (!raw || !raw.length) continue;
             var schedule = [];
             for (var p = 0; p < raw.length; p++) {
@@ -750,7 +753,7 @@ var App = (function () {
         var groups = {}, order = [];
         for (var i = 0; i < liveItems.length; i++) {
             var ch = liveItems[i], url = String(ch && ch.epgUrl || '');
-            if (!url || !ch.epgId) continue;
+            if (!url) continue;
             if (!groups[url]) { groups[url] = []; order.push(url); }
             groups[url].push(ch);
         }
@@ -758,9 +761,12 @@ var App = (function () {
         for (var g = 0; g < order.length; g++) {
             (function (guide, list) {
                 var saved = U.storageGet(epgServiceCacheKey(guide), null);
-                if (saved && saved.channels) applyServiceRows(list, saved.channels);
+                if (saved && saved.channels) applyServiceRows(list, saved.channels, saved.logos);
                 var ids = [];
-                for (var n = 0; n < list.length; n++) ids.push(String(list[n].epgId));
+                for (var n = 0; n < list.length; n++) ids.push({
+                    key: U.hash(channelKey(list[n])), id: String(list[n].epgId || ''),
+                    name: String(list[n].name || '')
+                });
                 function requestMulti(attempt) {
                     return U.request(api + '/v1/multi', {
                         method: 'POST', type: 'json', timeout: 8000,
@@ -771,10 +777,11 @@ var App = (function () {
                             return new Promise(function (resolve) { setTimeout(resolve, 1000); })
                                 .then(function () { return requestMulti(attempt + 1); });
                         }
-                        var matched = applyServiceRows(list, data && data.channels);
+                        var matched = applyServiceRows(list, data && data.channels, data && data.logos);
                         if (data && data.ready && data.channels) {
                             U.storageSet(epgServiceCacheKey(guide), {
-                                updated: Number(data.updated || 0), channels: data.channels
+                                updated: Number(data.updated || 0), channels: data.channels,
+                                logos: data.logos || {}
                             });
                         }
                         if (U.log) U.log('I', 'epg', 'API multi · matched=' + matched + '/' + list.length +
@@ -1921,7 +1928,7 @@ var App = (function () {
            Наличие EPG не зависит от поддержки воспроизведения архива. */
         var guide = xmltvUrlFor(ch);
         var proxy = epgServiceUrl();
-        if (!proxy || !guide || !ch.epgId) return epgFor(ch);
+        if (!proxy || !guide) return epgFor(ch);
         var hit = state.epgDeepCache[key];
         if (hit && Date.now() - hit.at < EPG_DEEP_TTL) return Promise.resolve(hit.list);
         /* v2 ignores archive rows cached before XMLTV titles were fixed. */
@@ -1933,18 +1940,9 @@ var App = (function () {
         }
         if (state.epgDeepPending[key]) return state.epgDeepPending[key];
 
-        var ids = [], seen = {};
-        var src = [ch.epgId, ch.streamId, ch.id];
-        for (var i = 0; i < src.length; i++) {
-            var v = String(src[i] || '');
-            if (!v || seen[v] || !/^[A-Za-z0-9_.:-]{1,64}$/.test(v)) continue;
-            seen[v] = 1;
-            ids.push(v);
-        }
-        if (!ids.length) return epgFor(ch);
-
         var p = U.request(proxy + '/v1/schedule?guide=' + encodeURIComponent(guide) +
-            '&channel=' + encodeURIComponent(String(ch.epgId)) + '&days=7', {
+            '&channel=' + encodeURIComponent(String(ch.epgId || '')) +
+            '&name=' + encodeURIComponent(String(ch.name || '')) + '&days=7', {
             type: 'json', timeout: 8000
         }).then(function (data) {
             var raw = data && data.programmes || [], list = [];
