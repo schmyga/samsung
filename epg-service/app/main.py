@@ -69,6 +69,11 @@ def init_db() -> None:
           PRIMARY KEY (guide,channel,start)
         );
         CREATE INDEX IF NOT EXISTS prog_lookup ON programmes(guide,channel,stop,start);
+        CREATE TABLE IF NOT EXISTS vod_cache (
+          cache_key TEXT PRIMARY KEY, payload TEXT NOT NULL,
+          updated INTEGER NOT NULL, expires INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS vod_cache_expiry ON vod_cache(expires);
         """)
         con.commit()
 
@@ -460,6 +465,76 @@ def schedule(guide: str, channel: str = "", name: str = "", days: int = 7) -> di
                 used_fallback = bool(rows)
     return {"ok": True, "ready": bool(row and row["updated"]), "updated": int(row["updated"] if row else 0),
             "channel": resolved, "fallback": used_fallback, "programmes": [dict(item) for item in rows]}
+
+
+VOD_ACTIONS = {
+    "get_vod_categories": (900, set()),
+    "get_series_categories": (900, set()),
+    "get_vod_streams": (600, {"category_id"}),
+    "get_series": (600, {"category_id"}),
+    "get_vod_info": (21600, {"vod_id"}),
+    "get_series_info": (3600, {"series_id"}),
+}
+
+
+def media24_request(key: str, action: str, params: dict[str, str]) -> Any:
+    query = {"username": key, "password": key, "action": action, **params}
+    url = "https://app.media24.cc/json/c/player_api.php?" + urllib.parse.urlencode(query)
+    req = urllib.request.Request(url, headers={"User-Agent": "AndrozonTV/1.0", "Accept": "application/json"})
+    with urllib.request.urlopen(req, timeout=75) as response:
+        raw = response.read(64 * 1024 * 1024 + 1)
+    if len(raw) > 64 * 1024 * 1024:
+        raise ValueError("VOD response too large")
+    return json.loads(raw.decode("utf-8-sig"))
+
+
+@app.post("/v1/vod")
+def vod_proxy(body: dict[str, Any]) -> JSONResponse:
+    """Credential-safe cached adapter for the Sharavoz/Media24 catalogue."""
+    key = str(body.get("key", "")).strip()
+    action = str(body.get("action", "")).strip()
+    if not key or len(key) > 256 or action not in VOD_ACTIONS:
+        raise HTTPException(400, "invalid VOD request")
+    ttl, allowed = VOD_ACTIONS[action]
+    raw_params = body.get("params", {})
+    if not isinstance(raw_params, dict):
+        raise HTTPException(400, "invalid VOD parameters")
+    params: dict[str, str] = {}
+    for name, value in raw_params.items():
+        if name not in allowed:
+            raise HTTPException(400, "invalid VOD parameter")
+        text = str(value).strip()
+        if not re.fullmatch(r"[A-Za-z0-9_.:-]{1,128}", text):
+            raise HTTPException(400, "invalid VOD parameter")
+        params[name] = text
+    # Catalogue lists are identical for all current Sharavoz subscriptions and
+    # contain metadata/IDs only. Detail responses may embed user-specific URLs,
+    # so their cache is isolated by a one-way key hash. The key itself is never
+    # written to disk or logs.
+    scope = "shared" if action in ("get_vod_categories", "get_series_categories",
+                                    "get_vod_streams", "get_series") else hashlib.sha256(key.encode()).hexdigest()
+    signature = json.dumps([scope, action, sorted(params.items())], ensure_ascii=True, separators=(",", ":"))
+    cache_key = hashlib.sha256(signature.encode()).hexdigest()
+    now = int(time.time())
+    with closing(db()) as con:
+        cached = con.execute("SELECT payload FROM vod_cache WHERE cache_key=? AND expires>?", (cache_key, now)).fetchone()
+    if cached:
+        return JSONResponse(json.loads(str(cached["payload"])), headers={"X-Androzon-Cache": "hit"})
+    try:
+        data = media24_request(key, action, params)
+    except Exception as exc:
+        raise HTTPException(502, "Sharavoz catalogue unavailable") from exc
+    payload = json.dumps(data, ensure_ascii=False, separators=(",", ":"))
+    if scope == "shared" and key in payload:
+        private_sig = json.dumps([hashlib.sha256(key.encode()).hexdigest(), action, sorted(params.items())],
+                                 ensure_ascii=True, separators=(",", ":"))
+        cache_key = hashlib.sha256(private_sig.encode()).hexdigest()
+    with closing(db()) as con:
+        con.execute("INSERT OR REPLACE INTO vod_cache(cache_key,payload,updated,expires) VALUES(?,?,?,?)",
+                    (cache_key, payload, now, now + ttl))
+        con.execute("DELETE FROM vod_cache WHERE expires<?", (now - 86400,))
+        con.commit()
+    return JSONResponse(data, headers={"X-Androzon-Cache": "miss"})
 
 
 @app.get("/v1/status")

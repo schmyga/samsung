@@ -1432,16 +1432,35 @@ var API = (function () {
         var timeout = (optsOverride && optsOverride.timeout) || 30000;
         var retries = (optsOverride && optsOverride.retries !== undefined) ? optsOverride.retries : 2;
         return requestRetry(function () {
-            var url = self.base + '/player_api.php?username=' + enc(self.key) +
-                '&password=' + enc(self.key) +
-                (action ? '&action=' + action : '') + (extra || '') +
-                /* каталог просим мимо кэша: иначе новые фильмы не появляются */
-                '&_=' + Date.now();
-            return U.request(url, {
-                type: 'json',
-                timeout: timeout,
-                headers: { 'Cache-Control': 'no-cache' }
-            });
+            var direct = function () {
+                var url = self.base + '/player_api.php?username=' + enc(self.key) +
+                    '&password=' + enc(self.key) +
+                    (action ? '&action=' + action : '') + (extra || '') +
+                    '&_=' + Date.now();
+                return U.request(url, {
+                    type: 'json', timeout: timeout,
+                    headers: { 'Cache-Control': 'no-cache' }
+                });
+            };
+            /* The key travels only in an HTTPS POST body and is never persisted
+               by the VPS. Cached metadata removes repeated huge catalogue
+               downloads; playback URLs are still built locally with this key. */
+            var api = String((window.ANDROZON && window.ANDROZON.epgApi) || '').replace(/\/+$/, '');
+            if (!api || !action) return direct();
+            var params = {}, query = String(extra || '').replace(/^&/, '').split('&');
+            for (var i = 0; i < query.length; i++) {
+                if (!query[i]) continue;
+                var pair = query[i].split('=');
+                var name = decodeURIComponent(pair.shift() || '');
+                if (name === 'category_id' || name === 'series_id' || name === 'vod_id') {
+                    params[name] = decodeURIComponent(pair.join('=') || '');
+                }
+            }
+            return U.request(api + '/v1/vod', {
+                method: 'POST', type: 'json', timeout: Math.max(timeout, 60000),
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ key: self.key, action: action, params: params })
+            }).catch(function () { return direct(); });
         }, retries, 1200);
     };
 
