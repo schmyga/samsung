@@ -830,14 +830,9 @@ var API = (function () {
         var durMin = Math.max(1, Math.round(durSec / 60));
         var sUnix = Math.floor(prog.start / 1000);
         var eUnix = Math.floor(prog.stop / 1000);
-        /* This uplist archive is exactly one hour behind its XMLTV timestamps.
-           Use the provider's fixed correction, independent of the TV timezone:
-           browser offsets previously turned the original 1-hour error into 2. */
-        var sourceUrl = String(channel.sourceUrl || '');
-        if (/mylistbest\.com\/playlists\/uplist\//i.test(sourceUrl)) {
-            sUnix -= 3600;
-            eUnix -= 3600;
-        }
+        /* Unix archive timestamps are absolute UTC instants. Do not apply the
+           German/CET browser offset here: XMLTV offsets were already converted
+           by the VPS, and a second correction makes the archive one hour late. */
         var src = String(channel.catchupSource || '').replace(/&amp;/gi, '&');
         var baseUrl = String(channel.url || '');
         var q = baseUrl.indexOf('?') >= 0 ? '&' : '?';

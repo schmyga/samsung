@@ -30,6 +30,8 @@ var App = (function () {
         addressPending: null,
         epgDiscovery: null,
         epgRefreshTimer: null,
+        epgRefreshAt: 0,
+        epgRefreshTryAt: 0,
         macTimer: null,
         liveCtx: null,
         catchupCtx: null,
@@ -784,6 +786,7 @@ var App = (function () {
                                 logos: data.logos || {}
                             });
                         }
+                        if (data && data.ready) state.epgRefreshAt = Date.now();
                         if (U.log) U.log('I', 'epg', 'API multi · matched=' + matched + '/' + list.length +
                             ' · ' + String(data && data.status || 'error'));
                     });
@@ -796,14 +799,25 @@ var App = (function () {
         return Promise.all(jobs);
     }
 
+    function refreshEpgIfStale(force) {
+        var now = Date.now();
+        /* Channel zapping must not create a request storm. It only repairs a
+           suspended/woken TV when the last successful EPG is genuinely old. */
+        if (!force && state.epgRefreshAt && now - state.epgRefreshAt < 10 * 60000) return;
+        if (state.epgRefreshTryAt && now - state.epgRefreshTryAt < 90 * 1000) return;
+        var live = (state.data.live && state.data.live.items) || [];
+        if (!live.length || epgWarmP) return;
+        state.epgRefreshTryAt = now;
+        warmEpgData();
+    }
+
     function scheduleEpgRefresh() {
         if (state.epgRefreshTimer) clearTimeout(state.epgRefreshTimer);
         state.epgRefreshTimer = setTimeout(function refreshCurrentEpg() {
             state.epgRefreshTimer = null;
-            var live = (state.data.live && state.data.live.items) || [];
-            if (!live.length) return;
-            loadNativeM3uEpg(live).catch(function () {}).then(scheduleEpgRefresh);
-        }, 20 * 60000);
+            refreshEpgIfStale(true);
+            scheduleEpgRefresh();
+        }, 10 * 60000);
     }
 
     function warmEpgData() {
@@ -1951,7 +1965,7 @@ var App = (function () {
         if (hit && Date.now() - hit.at < EPG_DEEP_TTL) return Promise.resolve(hit.list);
         /* v2 ignores archive rows cached before XMLTV titles were fixed. */
         /* v3 invalidates schedules that may point at an obsolete duplicate ID. */
-        var diskKey = 'epgArchive8.' + U.hash(key);
+        var diskKey = 'epgArchive9.' + U.hash(key);
         var diskHit = U.storageGet(diskKey, null);
         if (diskHit && diskHit.at && diskHit.list && Date.now() - diskHit.at < EPG_DEEP_TTL) {
             state.epgDeepCache[key] = diskHit;
@@ -2679,6 +2693,7 @@ var App = (function () {
 
     function playLive(channel, list) {
         if (!channel) return;
+        refreshEpgIfStale(false);
         state.catchupCtx = null;
         var liveItems = (list && list.length ? list : items('live')) || [];
         state.liveCtx = { list: liveItems, id: channel.id };
@@ -3652,6 +3667,10 @@ var App = (function () {
                    устаревшим, вкладка видеотеки перечитает его при входе. */
                 state.libAt.movies = 0;
                 state.libAt.series = 0;
+                /* JS timers are suspended while Samsung TV is off/backgrounded.
+                   Refresh EPG immediately on wake instead of waiting for the
+                   user to reload the whole playlist. */
+                refreshEpgIfStale(false);
             }
         });
     }
