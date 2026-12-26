@@ -93,10 +93,10 @@ def norm_name(value: str) -> str:
     return normalized
 
 
-def base_norm_name(value: str) -> str:
-    """Name of the parent feed for a stale +2/+4/+7 XMLTV channel."""
-    clean = re.sub(r"(?:\(\s*)?[+\-]\d{1,2}(?:\s*\))?(?:\s|$)", " ", str(value or ""))
-    return norm_name(clean)
+def timeshift_suffix(value: str) -> int:
+    """Return an explicit +2/+4/+7 channel variant; base and +0 are zero."""
+    found = re.search(r"(?:^|\s|\()\+(\d{1,2})(?:\s|\)|$)", str(value or ""))
+    return int(found.group(1)) if found else 0
 
 
 def public_url(raw: str) -> str:
@@ -289,21 +289,24 @@ async def multi(request: Request) -> JSONResponse:
             "SELECT n.name,n.channel,COALESCE(MAX(p.stop),0) latest "
             "FROM channel_names n LEFT JOIN programmes p ON p.guide=n.guide AND p.channel=n.channel "
             "WHERE n.guide=? GROUP BY n.name,n.channel ORDER BY latest DESC", (key,)).fetchall()
-        by_name: dict[str, str] = {}
-        # Duplicate XMLTV display names are common. Prefer the channel ID whose
-        # schedule extends furthest, not an obsolete duplicate with week-old EPG.
+        by_name: dict[str, list[str]] = {}
+        # Keep all duplicate aliases in freshness order. A +4 request must only
+        # use a channel whose primary XMLTV name is also +4; some epg.one rows
+        # incorrectly attach +2/+4/+7 display names to the base channel ID.
         for row in name_rows:
-            by_name.setdefault(row["name"], row["channel"])
+            by_name.setdefault(str(row["name"]), []).append(str(row["channel"]))
         latest_by_id = {str(row["channel"]): int(row["latest"] or 0) for row in name_rows}
         resolved: dict[str, list[str]] = {}
         for request_row in requests:
             cid = request_row["id"] if request_row["id"] in available else ""
-            named = by_name.get(norm_name(request_row["name"]), "") if request_row["name"] else ""
-            parent = by_name.get(base_norm_name(request_row["name"]), "") if request_row["name"] else ""
-            # A number of epg.one timeshift IDs remain in XMLTV after their
-            # programmes stopped being maintained. Prefer the exact feed while
-            # it is current; otherwise use the current parent (+0/base) feed.
-            candidates = [item for item in (cid, named, parent) if item]
+            wanted_shift = timeshift_suffix(request_row["name"])
+            aliases = by_name.get(norm_name(request_row["name"]), []) if request_row["name"] else []
+            aliases = [item for item in aliases if item in available and
+                       timeshift_suffix(str(available[item]["name"] or "")) == wanted_shift]
+            named = aliases[0] if aliases else ""
+            # Exact current tvg-id stays authoritative. Name fallback is strict
+            # about the timeshift variant and never borrows the base schedule.
+            candidates = [item for item in (cid, named) if item]
             if candidates:
                 if cid and latest_by_id.get(cid, 0) >= now:
                     pass  # a current exact tvg-id remains authoritative
@@ -353,15 +356,16 @@ def schedule(guide: str, channel: str = "", name: str = "", days: int = 7) -> di
                                 (key, resolved)).fetchone()
             exact_latest = int(exact["latest"] or 0) if exact else 0
         if name:
-            norms = list(dict.fromkeys((norm_name(name)[:300], base_norm_name(name)[:300])))
-            marks = ",".join("?" for _ in norms)
+            wanted_shift = timeshift_suffix(name)
             found_rows = con.execute(
-                "SELECT n.channel,COALESCE(MAX(p.stop),0) latest FROM channel_names n "
+                "SELECT n.channel,c.name,COALESCE(MAX(p.stop),0) latest FROM channel_names n "
+                "JOIN channels c ON c.guide=n.guide AND c.id=n.channel "
                 "LEFT JOIN programmes p ON p.guide=n.guide AND p.channel=n.channel "
-                f"WHERE n.guide=? AND n.name IN ({marks}) GROUP BY n.channel ORDER BY latest DESC",
-                [key, *norms]).fetchall()
+                "WHERE n.guide=? AND n.name=? GROUP BY n.channel,c.name ORDER BY latest DESC",
+                (key, norm_name(name)[:300])).fetchall()
             candidates = [(resolved, exact_latest)] if resolved else []
-            candidates.extend((str(found["channel"]), int(found["latest"] or 0)) for found in found_rows)
+            candidates.extend((str(found["channel"]), int(found["latest"] or 0)) for found in found_rows
+                              if timeshift_suffix(str(found["name"] or "")) == wanted_shift)
             if candidates:
                 if not (resolved and exact_latest >= now):
                     current = [item for item in candidates if item[1] >= now]

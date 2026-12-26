@@ -830,17 +830,13 @@ var API = (function () {
         var durMin = Math.max(1, Math.round(durSec / 60));
         var sUnix = Math.floor(prog.start / 1000);
         var eUnix = Math.floor(prog.stop / 1000);
-        /* mylistbest/uplist archive timestamps are interpreted by that server
-           as local wall-clock values rather than UTC Unix time. Compensate by
-           the TV timezone (CET is -3600 here), without shifting displayed EPG. */
+        /* This uplist archive is exactly one hour behind its XMLTV timestamps.
+           Use the provider's fixed correction, independent of the TV timezone:
+           browser offsets previously turned the original 1-hour error into 2. */
         var sourceUrl = String(channel.sourceUrl || '');
         if (/mylistbest\.com\/playlists\/uplist\//i.test(sourceUrl)) {
-            /* getTimezoneOffset is negative east of UTC. This server needs
-               the local wall-clock value encoded as Unix seconds, therefore
-               invert the browser offset (CET: +3600), not add it. */
-            var localShift = -new Date(prog.start).getTimezoneOffset() * 60;
-            sUnix += localShift;
-            eUnix += localShift;
+            sUnix -= 3600;
+            eUnix -= 3600;
         }
         var src = String(channel.catchupSource || '').replace(/&amp;/gi, '&');
         var baseUrl = String(channel.url || '');
