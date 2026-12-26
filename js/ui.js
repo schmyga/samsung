@@ -742,16 +742,11 @@ var UI = (function () {
             S.cats = cats;
             return;
         }
-        /* По умолчанию открываем реальную категорию провайдера «Новинки»,
-           если она существует. Иначе используем локальные новые поступления. */
-        var providerNew = null;
-        for (var ni = 0; ni < cats.length; ni++) {
-            if (/(нов|new|neu|aktuell|latest|recent|послед)/i.test(String(cats[ni].name || ''))) {
-                providerNew = cats[ni]; break;
-            }
-        }
+        /* Видеотека всегда открывается с полного каталога в исходном порядке
+           Sharavoz. Отдельной искусственной категории «Новые» больше нет:
+           сегодняшние поступления отмечаются NEW прямо в «Все». */
         S.cats = [
-            providerNew ? { id: providerNew.id, name: providerNew.name } : { id: '__new', name: T('cat.new') },
+            { id: '__all', name: T('cat.all') },
             { id: '__search', name: T('cat.search') },
             { id: '__fav', name: T('cat.fav') },
             { id: '__cats', name: T('cat.cats') }
@@ -864,11 +859,21 @@ var UI = (function () {
        исходный порядок провайдера (Media24 обычно уже отдаёт актуальное первым). */
     function sortNewest(list) {
         if (!list.length) return list;
-        var rows = [], dated = false;
+        var rows = [], dated = false, providerOrdered = false;
         for (var i = 0; i < list.length; i++) {
             var ts = freshTs(list[i]);
             if (ts > 0) dated = true;
-            rows.push({ it: list[i], ts: ts, ord: i });
+            var providerOrder = Number(list[i] && list[i].providerOrder);
+            if (isFinite(providerOrder) && providerOrder < 999999999) providerOrdered = true;
+            rows.push({ it: list[i], ts: ts, ord: i, providerOrder: providerOrder });
+        }
+        if (providerOrdered) {
+            rows.sort(function (a, b) {
+                var ao = isFinite(a.providerOrder) ? a.providerOrder : 999999999;
+                var bo = isFinite(b.providerOrder) ? b.providerOrder : 999999999;
+                return ao !== bo ? ao - bo : a.ord - b.ord;
+            });
+            return rows.map(function (row) { return row.it; });
         }
         if (!dated) return list;
         rows.sort(function (a, b) {
@@ -1079,9 +1084,15 @@ var UI = (function () {
         }
     }
 
-    /* NEW означает действительно свежее поступление, а не весь каталог:
-       провайдерская дата или обнаружение после базового сканирования, 72 часа. */
-    var NEW_MS = 3 * 86400000;
+    /* NEW действует только для текущего ежедневного поступления. Sharavoz
+       публикует обновление около 07:00 по Германии; после следующего рубежа
+       вчерашние карточки остаются в каталоге, но теряют значок. */
+    function newWindowStart(now) {
+        var edge = new Date(now);
+        edge.setHours(7, 0, 0, 0);
+        if (now < edge.getTime()) edge.setDate(edge.getDate() - 1);
+        return edge.getTime();
+    }
     function freshTs(item) {
         if (!item) return 0;
         var added = (item.added || 0) * 1000;
@@ -1092,7 +1103,7 @@ var UI = (function () {
         var ts = freshTs(item);
         if (!ts) return false;
         var now = Date.now();
-        return ts >= now - NEW_MS && ts <= now + 86400000;
+        return ts >= newWindowStart(now) && ts <= now + 3600000;
     }
 
     function renderCard(item, idx) {
@@ -1696,10 +1707,8 @@ var UI = (function () {
     function openCats() {
         if (S.tab === 'live') return;
         var list = app().cats(S.tab) || [];
-        /* «Все» возвращает к полному каталогу без категории, «Новые
-           поступления» — к свежим фильмам; дальше — категории провайдера. */
+        /* Сначала полный каталог, затем неизменённые категории провайдера. */
         var tiles = [
-            { id: '__new', name: T('cat.new') },
             { id: '__all', name: T('cat.all') }
         ];
         for (var i = 0; i < list.length; i++) tiles.push(list[i]);
@@ -1735,7 +1744,7 @@ var UI = (function () {
             })(j);
         }
         qs('#ov-cats').classList.remove('hidden');
-        S.catsIdx = sel >= 0 ? sel : 1;
+        S.catsIdx = sel >= 0 ? sel : 0;
         focusCatsTile();
     }
 

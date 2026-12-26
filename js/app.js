@@ -940,9 +940,9 @@ var App = (function () {
     /* Каталог видеотеки живёт в памяти источника. Телевизор может не
        перезапускаться днями, поэтому по открытию вкладки старые данные
        выбрасываем — так новые фильмы провайдера появляются без перезапуска.
-       TTL 45 минут не убивает только что прогретый на старте каталог и не
-       сбрасывает состояние второго раздела при заходе в первый. */
-    var VOD_TTL_MS = 45 * 60000;
+       Компактный API-кэш делает повтор дешёвым; 10 минут гарантируют, что
+       ежедневное обновление около 07:00 быстро появится без перезапуска. */
+    var VOD_TTL_MS = 10 * 60000;
 
     function dropVod(tab) {
         state.data[tab] = null;
@@ -1474,7 +1474,10 @@ var App = (function () {
 
     function newArrivals(tab) {
         var all = items(tab) || [];
-        var now = Date.now(), cutoff = now - 3 * 86400000, out = [];
+        var now = Date.now(), edge = new Date(now);
+        edge.setHours(7, 0, 0, 0);
+        if (now < edge.getTime()) edge.setDate(edge.getDate() - 1);
+        var cutoff = edge.getTime(), out = [];
         for (var i = 0; i < all.length; i++) {
             var it = all[i] || {};
             var ts = Math.max((Number(it.added) || 0) * 1000, Number(it.firstSeen) || 0);
