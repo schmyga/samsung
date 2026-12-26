@@ -1459,7 +1459,7 @@ var API = (function () {
             return U.request(api + '/v1/vod', {
                 method: 'POST', type: 'json', timeout: Math.max(timeout, 60000),
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ key: self.key, action: action, params: params })
+                body: JSON.stringify({ key: self.key, action: action, params: params, compact: true })
             }).catch(function () { return direct(); });
         }, retries, 1200);
     };
@@ -1510,14 +1510,16 @@ var API = (function () {
     };
 
     M24Json.prototype.loadVod = function () {
-        return this.loadCats('movies').then(function (cats) {
-            return { cats: cats, items: [], lazy: true };
+        var self = this;
+        return Promise.all([self.loadCats('movies'), self.fetchAll('movies')]).then(function (parts) {
+            return { cats: parts[0], items: parts[1] || [], lazy: false };
         });
     };
 
     M24Json.prototype.loadSeries = function () {
-        return this.loadCats('series').then(function (cats) {
-            return { cats: cats, items: [], lazy: true };
+        var self = this;
+        return Promise.all([self.loadCats('series'), self.fetchAll('series')]).then(function (parts) {
+            return { cats: parts[0], items: parts[1] || [], lazy: false };
         });
     };
 
@@ -1536,7 +1538,8 @@ var API = (function () {
             year: s.year || '',
             genre: s.genre || '',
             plot: s.plot || '',
-            added: m24Time(s),
+            added: Number(s._androzon_fresh || 0) || m24Time(s),
+            providerOrder: Number(s._androzon_order === undefined ? 999999999 : s._androzon_order),
             kind: 'movie'
         };
         it.url = this.streamUrl(it);
@@ -1567,7 +1570,8 @@ var API = (function () {
             rating: s.rating || '',
             year: m24Year(s),
             genre: s.genre || '',
-            added: m24Time(s),
+            added: Number(s._androzon_fresh || 0) || m24Time(s),
+            providerOrder: Number(s._androzon_order === undefined ? 999999999 : s._androzon_order),
             kind: 'series'
         };
         if (inner) {

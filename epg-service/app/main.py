@@ -14,7 +14,8 @@ import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
 from contextlib import closing
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
 from pathlib import Path
 from typing import Any
 
@@ -74,6 +75,11 @@ def init_db() -> None:
           updated INTEGER NOT NULL, expires INTEGER NOT NULL
         );
         CREATE INDEX IF NOT EXISTS vod_cache_expiry ON vod_cache(expires);
+        CREATE TABLE IF NOT EXISTS vod_seen (
+          kind TEXT NOT NULL, item_id TEXT NOT NULL, fingerprint TEXT NOT NULL,
+          first_seen INTEGER NOT NULL DEFAULT 0, changed_at INTEGER NOT NULL DEFAULT 0,
+          last_seen INTEGER NOT NULL, PRIMARY KEY(kind,item_id)
+        );
         """)
         con.commit()
 
@@ -477,6 +483,73 @@ VOD_ACTIONS = {
 }
 
 
+def berlin_day_start(now: int) -> int:
+    local = datetime.fromtimestamp(now, ZoneInfo("Europe/Berlin"))
+    edge = local.replace(hour=7, minute=0, second=0, microsecond=0)
+    if local < edge:
+        edge -= timedelta(days=1)
+    return int(edge.timestamp())
+
+
+def compact_vod(action: str, data: Any, now: int) -> Any:
+    if action not in ("get_vod_streams", "get_series") or not isinstance(data, list):
+        return data
+    kind = "series" if action == "get_series" else "movies"
+    id_field = "series_id" if kind == "series" else "stream_id"
+    fields = ("name", "original_name", "stream_icon", "cover", "movie_image", "poster",
+              "category_id", "container_extension", "rating", "year", "genre", "plot",
+              "added", "add_date", "date_added", "created", "created_at", "updated",
+              "updated_at", "last_modified", "releaseDate", "release_date", "items")
+    with closing(db()) as con:
+        existing = {str(row["item_id"]): row for row in con.execute(
+            "SELECT item_id,fingerprint,first_seen,changed_at FROM vod_seen WHERE kind=?", (kind,)).fetchall()}
+        initialized = bool(existing)
+        out = []
+        cutoff = berlin_day_start(now)
+        for position, raw in enumerate(data):
+            if not isinstance(raw, dict):
+                continue
+            item_id = raw.get(id_field)
+            if item_id is None and kind == "series":
+                # Multi-stream series have no series_id. Use the same stable
+                # identity ingredients as the widget.
+                inner = raw.get("items") if isinstance(raw.get("items"), list) else []
+                first_url = str((inner[0].get("url") or inner[0].get("stream_url") or "") if inner and isinstance(inner[0], dict) else "")
+                item_id = "ms:" + hashlib.sha256((str(raw.get("name", "")) + "|" + first_url).encode()).hexdigest()
+            if item_id is None:
+                continue
+            row = {id_field: raw.get(id_field)} if raw.get(id_field) is not None else {}
+            for field in fields:
+                if field in raw:
+                    row[field] = raw[field]
+            # Provider order is authoritative: newest/updated entries are first.
+            row["_androzon_order"] = position
+            fp_fields = [raw.get(id_field), raw.get("name"), raw.get("added"), raw.get("updated"),
+                         raw.get("updated_at"), raw.get("last_modified")]
+            if kind == "series" and isinstance(raw.get("items"), list):
+                fp_fields.append([(e.get("id"), e.get("episode_num"), e.get("title"))
+                                  for e in raw["items"] if isinstance(e, dict)])
+            fingerprint = hashlib.sha256(json.dumps(fp_fields, ensure_ascii=False, sort_keys=True,
+                                                     default=str).encode()).hexdigest()
+            old = existing.get(str(item_id))
+            if old is None:
+                first_seen = now if initialized else 0
+                changed_at = first_seen
+            else:
+                first_seen = int(old["first_seen"] or 0)
+                changed_at = int(old["changed_at"] or 0)
+                if str(old["fingerprint"]) != fingerprint:
+                    changed_at = now
+            con.execute("INSERT OR REPLACE INTO vod_seen(kind,item_id,fingerprint,first_seen,changed_at,last_seen) VALUES(?,?,?,?,?,?)",
+                        (kind, str(item_id), fingerprint, first_seen, changed_at, now))
+            fresh = max(first_seen, changed_at)
+            if fresh >= cutoff:
+                row["_androzon_fresh"] = fresh
+            out.append(row)
+        con.commit()
+    return out
+
+
 def media24_request(key: str, action: str, params: dict[str, str]) -> Any:
     query = {"username": key, "password": key, "action": action, **params}
     url = "https://app.media24.cc/json/c/player_api.php?" + urllib.parse.urlencode(query)
@@ -499,6 +572,7 @@ def vod_proxy(body: dict[str, Any]) -> JSONResponse:
     raw_params = body.get("params", {})
     if not isinstance(raw_params, dict):
         raise HTTPException(400, "invalid VOD parameters")
+    compact = bool(body.get("compact", False))
     params: dict[str, str] = {}
     for name, value in raw_params.items():
         if name not in allowed:
@@ -513,7 +587,7 @@ def vod_proxy(body: dict[str, Any]) -> JSONResponse:
     # written to disk or logs.
     scope = "shared" if action in ("get_vod_categories", "get_series_categories",
                                     "get_vod_streams", "get_series") else hashlib.sha256(key.encode()).hexdigest()
-    signature = json.dumps([scope, action, sorted(params.items())], ensure_ascii=True, separators=(",", ":"))
+    signature = json.dumps([scope, action, sorted(params.items()), compact], ensure_ascii=True, separators=(",", ":"))
     cache_key = hashlib.sha256(signature.encode()).hexdigest()
     now = int(time.time())
     with closing(db()) as con:
@@ -524,9 +598,12 @@ def vod_proxy(body: dict[str, Any]) -> JSONResponse:
         data = media24_request(key, action, params)
     except Exception as exc:
         raise HTTPException(502, "Sharavoz catalogue unavailable") from exc
+    if compact:
+        data = compact_vod(action, data, now)
     payload = json.dumps(data, ensure_ascii=False, separators=(",", ":"))
     if scope == "shared" and key in payload:
-        private_sig = json.dumps([hashlib.sha256(key.encode()).hexdigest(), action, sorted(params.items())],
+        private_sig = json.dumps([hashlib.sha256(key.encode()).hexdigest(), action,
+                                  sorted(params.items()), compact],
                                  ensure_ascii=True, separators=(",", ":"))
         cache_key = hashlib.sha256(private_sig.encode()).hexdigest()
     with closing(db()) as con:
