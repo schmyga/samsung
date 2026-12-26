@@ -3,7 +3,9 @@ import hashlib
 import ipaddress
 import json
 import os
+import re
 import socket
+import unicodedata
 import sqlite3
 import tempfile
 import threading
@@ -52,6 +54,11 @@ def init_db() -> None:
           guide TEXT NOT NULL, id TEXT NOT NULL, name TEXT NOT NULL DEFAULT '', icon TEXT NOT NULL DEFAULT '',
           PRIMARY KEY (guide,id)
         );
+        CREATE TABLE IF NOT EXISTS channel_names (
+          guide TEXT NOT NULL, name TEXT NOT NULL, channel TEXT NOT NULL,
+          PRIMARY KEY (guide,name,channel)
+        );
+        CREATE INDEX IF NOT EXISTS channel_name_lookup ON channel_names(guide,name);
         CREATE TABLE IF NOT EXISTS programmes (
           guide TEXT NOT NULL, channel TEXT NOT NULL, start INTEGER NOT NULL, stop INTEGER NOT NULL,
           title TEXT NOT NULL DEFAULT '', subtitle TEXT NOT NULL DEFAULT '', descr TEXT NOT NULL DEFAULT '',
@@ -64,6 +71,15 @@ def init_db() -> None:
 
 def guide_key(url: str) -> str:
     return hashlib.sha256(url.encode()).hexdigest()
+
+
+def norm_name(value: str) -> str:
+    value = unicodedata.normalize("NFKC", str(value or "")).lower().replace("ё", "е")
+    value = re.sub(r"^\s*(?:\[[^]]{1,8}\]|[a-zа-я]{2,4}\s*[:|•»\-–—])\s*", "", value)
+    value = re.sub(r"\([^)]*(?:hd|sd|4k|uhd|fhd|hevc|orig|ориг|[+\-]\d+)[^)]*\)", " ", value)
+    value = re.sub(r"\b(?:fhd|uhd|hd|sd|4k|hevc|h\.?26[45]|50fps|60fps|orig|ориг)\b", " ", value)
+    value = re.sub(r"\s+[+\-]\d{1,2}(?:\s|$)", " ", value)
+    return re.sub(r"[^a-zа-я0-9]+", "", value)
 
 
 def public_url(raw: str) -> str:
@@ -134,6 +150,7 @@ def ingest(key: str, url: str) -> None:
     now = int(time.time())
     tmp = Path(tempfile.mkstemp(prefix="guide-", dir=DATA)[1])
     channel_rows: list[tuple[str, str, str, str]] = []
+    channel_name_rows: list[tuple[str, str, str]] = []
     programme_rows: list[tuple[str, str, int, int, str, str, str]] = []
     try:
         download(url, tmp)
@@ -147,8 +164,16 @@ def ingest(key: str, url: str) -> None:
                     cid = (elem.attrib.get("id") or "").strip()
                     if cid:
                         icon = child_of(elem, "icon")
-                        channel_rows.append((key, cid, text_of(elem, "display-name")[:300],
+                        display_names = ["".join(child.itertext()).strip() for child in elem
+                                         if child.tag.rsplit("}", 1)[-1] == "display-name"]
+                        display_names = [name for name in display_names if name]
+                        primary = display_names[0] if display_names else ""
+                        channel_rows.append((key, cid, primary[:300],
                                              (icon.attrib.get("src", "") if icon is not None else "")[:2000]))
+                        for display in display_names:
+                            normalized = norm_name(display)
+                            if normalized:
+                                channel_name_rows.append((key, normalized[:300], cid))
                     elem.clear()
                 elif tag == "programme":
                     cid = (elem.attrib.get("channel") or "").strip()
@@ -170,8 +195,10 @@ def ingest(key: str, url: str) -> None:
         with closing(db()) as con:
             con.execute("BEGIN IMMEDIATE")
             con.execute("DELETE FROM channels WHERE guide=?", (key,))
+            con.execute("DELETE FROM channel_names WHERE guide=?", (key,))
             con.execute("DELETE FROM programmes WHERE guide=?", (key,))
             con.executemany("INSERT OR REPLACE INTO channels(guide,id,name,icon) VALUES(?,?,?,?)", channel_rows)
+            con.executemany("INSERT OR REPLACE INTO channel_names(guide,name,channel) VALUES(?,?,?)", channel_name_rows)
             con.executemany("INSERT OR REPLACE INTO programmes(guide,channel,start,stop,title,subtitle,descr) VALUES(?,?,?,?,?,?,?)", programme_rows)
             con.execute("UPDATE guides SET updated=?,attempted=?,status='ready',error='' WHERE key=?", (now, now, key))
             con.commit()
@@ -201,13 +228,22 @@ def ensure_guide(raw_url: str) -> tuple[str, sqlite3.Row | None]:
     return key, row
 
 
-def channel_ids(payload: Any) -> list[str]:
+def channel_requests(payload: Any) -> list[dict[str, str]]:
     values = payload if isinstance(payload, list) else []
     out, seen = [], set()
     for value in values[:MAX_CHANNELS]:
-        cid = str(value.get("id", "") if isinstance(value, dict) else value).strip()
-        if cid and len(cid) <= 300 and cid not in seen:
-            seen.add(cid); out.append(cid)
+        if isinstance(value, dict):
+            cid = str(value.get("id", "")).strip()[:300]
+            name = str(value.get("name", "")).strip()[:300]
+            result_key = str(value.get("key", "") or cid or name).strip()[:300]
+        else:
+            cid = str(value).strip()[:300]
+            name = ""
+            result_key = cid
+        if not result_key or result_key in seen:
+            continue
+        seen.add(result_key)
+        out.append({"key": result_key, "id": cid, "name": name})
     return out
 
 
@@ -228,29 +264,51 @@ async def multi(request: Request) -> JSONResponse:
         key, guide = ensure_guide(body.get("guide", ""))
     except ValueError as exc:
         raise HTTPException(400, str(exc))
-    ids = channel_ids(body.get("channels"))
+    requests = channel_requests(body.get("channels"))
     now = int(time.time())
     result: dict[str, Any] = {}
-    if ids:
-        with closing(db()) as con:
-            for offset in range(0, len(ids), 500):
-                part = ids[offset:offset + 500]
-                marks = ",".join("?" for _ in part)
-                rows = con.execute(
-                    f"SELECT channel,start,stop,title,subtitle FROM programmes WHERE guide=? AND channel IN ({marks}) AND stop>? ORDER BY channel,start",
-                    [key, *part, now]).fetchall()
-                for row in rows:
-                    cid = row["channel"]
-                    bucket = result.setdefault(cid, [])
-                    if len(bucket) < 2:
-                        bucket.append({"start": row["start"], "stop": row["stop"], "title": row["title"], "subtitle": row["subtitle"]})
+    logos: dict[str, str] = {}
+    with closing(db()) as con:
+        available = {row["id"]: row for row in con.execute(
+            "SELECT id,name,icon FROM channels WHERE guide=?", (key,)).fetchall()}
+        name_rows = con.execute("SELECT name,channel FROM channel_names WHERE guide=?", (key,)).fetchall()
+        by_name: dict[str, str] = {}
+        for row in name_rows:
+            by_name.setdefault(row["name"], row["channel"])
+        resolved: dict[str, list[str]] = {}
+        for request_row in requests:
+            cid = request_row["id"] if request_row["id"] in available else ""
+            if not cid and request_row["name"]:
+                cid = by_name.get(norm_name(request_row["name"]), "")
+            if not cid:
+                continue
+            resolved.setdefault(cid, []).append(request_row["key"])
+            icon = str(available[cid]["icon"] or "") if cid in available else ""
+            if icon:
+                logos[request_row["key"]] = icon
+        ids = list(resolved)
+        for offset in range(0, len(ids), 500):
+            part = ids[offset:offset + 500]
+            marks = ",".join("?" for _ in part)
+            rows = con.execute(
+                f"SELECT channel,start,stop,title,subtitle FROM programmes WHERE guide=? AND channel IN ({marks}) AND stop>? ORDER BY channel,start",
+                [key, *part, now]).fetchall()
+            by_channel: dict[str, list[dict[str, Any]]] = {}
+            for row in rows:
+                bucket = by_channel.setdefault(row["channel"], [])
+                if len(bucket) < 2:
+                    bucket.append({"start": row["start"], "stop": row["stop"], "title": row["title"], "subtitle": row["subtitle"]})
+            for cid, programmes in by_channel.items():
+                for result_key in resolved.get(cid, []):
+                    result[result_key] = programmes
     status = dict(guide) if guide else {"status": "new", "updated": 0}
     return JSONResponse({"ok": True, "ready": bool(status.get("updated")), "status": status.get("status", "new"),
-                         "updated": status.get("updated", 0), "channels": result}, headers={"Cache-Control": "no-store"})
+                         "updated": status.get("updated", 0), "channels": result, "logos": logos},
+                        headers={"Cache-Control": "no-store"})
 
 
 @app.get("/v1/schedule")
-def schedule(guide: str, channel: str, days: int = 7) -> dict[str, Any]:
+def schedule(guide: str, channel: str = "", name: str = "", days: int = 7) -> dict[str, Any]:
     try:
         key, row = ensure_guide(guide)
     except ValueError as exc:
@@ -258,10 +316,15 @@ def schedule(guide: str, channel: str, days: int = 7) -> dict[str, Any]:
     days = max(1, min(8, int(days)))
     now = int(time.time())
     with closing(db()) as con:
+        resolved = channel[:300]
+        if not resolved and name:
+            found = con.execute("SELECT channel FROM channel_names WHERE guide=? AND name=? LIMIT 1",
+                                (key, norm_name(name)[:300])).fetchone()
+            resolved = str(found["channel"]) if found else ""
         rows = con.execute("SELECT start,stop,title,subtitle,descr FROM programmes WHERE guide=? AND channel=? AND stop>=? AND start<=? ORDER BY start",
-                           (key, channel[:300], now - days * 86400, now + 3 * 86400)).fetchall()
+                           (key, resolved, now - days * 86400, now + 3 * 86400)).fetchall()
     return {"ok": True, "ready": bool(row and row["updated"]), "updated": int(row["updated"] if row else 0),
-            "channel": channel, "programmes": [dict(item) for item in rows]}
+            "channel": resolved, "programmes": [dict(item) for item in rows]}
 
 
 @app.get("/v1/status")
