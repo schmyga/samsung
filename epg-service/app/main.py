@@ -28,6 +28,10 @@ DB_PATH = DATA / "epg.sqlite3"
 REFRESH = int(float(os.environ.get("EPG_REFRESH_HOURS", "4")) * 3600)
 MAX_BYTES = int(os.environ.get("EPG_MAX_DOWNLOAD_MB", "512")) * 1024 * 1024
 MAX_CHANNELS = 5000
+# Secondary guide is used only when the playlist's own XMLTV has no current
+# programme for a channel. Playlist names, streams, logos and catchup remain
+# authoritative; this supplies schedule rows only.
+FALLBACK_GUIDE = os.environ.get("EPG_FALLBACK_GUIDE", "http://iptv-content.rv77.pw/guide.xml").strip()
 jobs: set[str] = set()
 jobs_lock = threading.Lock()
 
@@ -264,6 +268,11 @@ def channel_requests(payload: Any) -> list[dict[str, str]]:
 @app.on_event("startup")
 def startup() -> None:
     init_db()
+    if FALLBACK_GUIDE:
+        try:
+            ensure_guide(FALLBACK_GUIDE)
+        except ValueError:
+            pass
 
 
 @app.get("/health")
@@ -282,6 +291,13 @@ async def multi(request: Request) -> JSONResponse:
     now = int(time.time())
     result: dict[str, Any] = {}
     logos: dict[str, str] = {}
+    fallbacks: dict[str, bool] = {}
+    fallback_key = ""
+    if FALLBACK_GUIDE and FALLBACK_GUIDE != body.get("guide", ""):
+        try:
+            fallback_key, _ = ensure_guide(FALLBACK_GUIDE)
+        except ValueError:
+            fallback_key = ""
     with closing(db()) as con:
         available = {row["id"]: row for row in con.execute(
             "SELECT id,name,icon FROM channels WHERE guide=?", (key,)).fetchall()}
@@ -334,9 +350,53 @@ async def multi(request: Request) -> JSONResponse:
             for cid, programmes in by_channel.items():
                 for result_key in resolved.get(cid, []):
                     result[result_key] = programmes
+
+        # Native guide always wins. Only unresolved channels are looked up in
+        # Sharavoz by normalized name; IDs from different providers are never
+        # compared. Timeshift suffix must match the fallback channel itself.
+        missing = [item for item in requests if item["key"] not in result and item["name"]]
+        if fallback_key and missing:
+            wanted: dict[str, list[dict[str, str]]] = {}
+            for item in missing:
+                wanted.setdefault(norm_name(item["name"]), []).append(item)
+            marks = ",".join("?" for _ in wanted)
+            aliases = con.execute(
+                "SELECT n.name,n.channel,c.name AS primary_name,COALESCE(MAX(p.stop),0) latest "
+                "FROM channel_names n JOIN channels c ON c.guide=n.guide AND c.id=n.channel "
+                "LEFT JOIN programmes p ON p.guide=n.guide AND p.channel=n.channel "
+                f"WHERE n.guide=? AND n.name IN ({marks}) "
+                "GROUP BY n.name,n.channel,c.name ORDER BY latest DESC",
+                [fallback_key, *wanted]).fetchall()
+            chosen: dict[str, str] = {}
+            for alias in aliases:
+                items = wanted.get(str(alias["name"]), [])
+                if (items and int(alias["latest"] or 0) >= now and
+                        timeshift_suffix(items[0]["name"]) == timeshift_suffix(str(alias["primary_name"] or ""))):
+                    chosen.setdefault(str(alias["name"]), str(alias["channel"]))
+            reverse: dict[str, list[str]] = {}
+            for normalized, cid in chosen.items():
+                for item in wanted[normalized]:
+                    reverse.setdefault(cid, []).append(item["key"])
+            if reverse:
+                ids = list(reverse)
+                marks = ",".join("?" for _ in ids)
+                rows = con.execute(
+                    f"SELECT channel,start,stop,title,subtitle FROM programmes WHERE guide=? AND channel IN ({marks}) AND stop>? ORDER BY channel,start",
+                    [fallback_key, *ids, now]).fetchall()
+                buckets: dict[str, list[dict[str, Any]]] = {}
+                for programme in rows:
+                    bucket = buckets.setdefault(str(programme["channel"]), [])
+                    if len(bucket) < 2:
+                        bucket.append({"start": programme["start"], "stop": programme["stop"],
+                                       "title": programme["title"], "subtitle": programme["subtitle"]})
+                for cid, programmes in buckets.items():
+                    for result_key in reverse.get(cid, []):
+                        result[result_key] = programmes
+                        fallbacks[result_key] = True
     status = dict(guide) if guide else {"status": "new", "updated": 0}
     return JSONResponse({"ok": True, "ready": bool(status.get("updated")), "status": status.get("status", "new"),
-                         "updated": status.get("updated", 0), "channels": result, "logos": logos},
+                         "updated": status.get("updated", 0), "channels": result, "logos": logos,
+                         "fallbacks": fallbacks},
                         headers={"Cache-Control": "no-store"})
 
 
@@ -348,6 +408,13 @@ def schedule(guide: str, channel: str = "", name: str = "", days: int = 7) -> di
         raise HTTPException(400, str(exc))
     days = max(1, min(8, int(days)))
     now = int(time.time())
+    fallback_key = ""
+    used_fallback = False
+    if FALLBACK_GUIDE and FALLBACK_GUIDE != guide:
+        try:
+            fallback_key, _ = ensure_guide(FALLBACK_GUIDE)
+        except ValueError:
+            fallback_key = ""
     with closing(db()) as con:
         resolved = channel[:300]
         exact_latest = 0
@@ -375,8 +442,24 @@ def schedule(guide: str, channel: str = "", name: str = "", days: int = 7) -> di
                     resolved = max(current, key=lambda item: item[1])[0] if current else ""
         rows = con.execute("SELECT start,stop,title,subtitle,descr FROM programmes WHERE guide=? AND channel=? AND stop>=? AND start<=? ORDER BY start",
                            (key, resolved, now - days * 86400, now + 3 * 86400)).fetchall()
+        if not rows and fallback_key and name:
+            found_rows = con.execute(
+                "SELECT n.channel,c.name,COALESCE(MAX(p.stop),0) latest FROM channel_names n "
+                "JOIN channels c ON c.guide=n.guide AND c.id=n.channel "
+                "LEFT JOIN programmes p ON p.guide=n.guide AND p.channel=n.channel "
+                "WHERE n.guide=? AND n.name=? GROUP BY n.channel,c.name ORDER BY latest DESC",
+                (fallback_key, norm_name(name)[:300])).fetchall()
+            found = next((item for item in found_rows
+                          if int(item["latest"] or 0) >= now and
+                          timeshift_suffix(name) == timeshift_suffix(str(item["name"] or ""))), None)
+            if found:
+                resolved = str(found["channel"])
+                rows = con.execute(
+                    "SELECT start,stop,title,subtitle,descr FROM programmes WHERE guide=? AND channel=? AND stop>=? AND start<=? ORDER BY start",
+                    (fallback_key, resolved, now - days * 86400, now + 3 * 86400)).fetchall()
+                used_fallback = bool(rows)
     return {"ok": True, "ready": bool(row and row["updated"]), "updated": int(row["updated"] if row else 0),
-            "channel": resolved, "programmes": [dict(item) for item in rows]}
+            "channel": resolved, "fallback": used_fallback, "programmes": [dict(item) for item in rows]}
 
 
 @app.get("/v1/status")

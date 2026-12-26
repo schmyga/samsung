@@ -787,8 +787,9 @@ var App = (function () {
                             });
                         }
                         if (data && data.ready) state.epgRefreshAt = Date.now();
+                        var fallbackCount = data && data.fallbacks ? Object.keys(data.fallbacks).length : 0;
                         if (U.log) U.log('I', 'epg', 'API multi · matched=' + matched + '/' + list.length +
-                            ' · ' + String(data && data.status || 'error'));
+                            ' · fallback=' + fallbackCount + ' · ' + String(data && data.status || 'error'));
                     });
                 }
                 jobs.push(requestMulti(0).catch(function (err) {
@@ -1965,7 +1966,7 @@ var App = (function () {
         if (hit && Date.now() - hit.at < EPG_DEEP_TTL) return Promise.resolve(hit.list);
         /* v2 ignores archive rows cached before XMLTV titles were fixed. */
         /* v3 invalidates schedules that may point at an obsolete duplicate ID. */
-        var diskKey = 'epgArchive9.' + U.hash(key);
+        var diskKey = 'epgArchive10.' + U.hash(key);
         var diskHit = U.storageGet(diskKey, null);
         if (diskHit && diskHit.at && diskHit.list && Date.now() - diskHit.at < EPG_DEEP_TTL) {
             state.epgDeepCache[key] = diskHit;
