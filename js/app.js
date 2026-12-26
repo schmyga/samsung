@@ -1932,7 +1932,8 @@ var App = (function () {
         var hit = state.epgDeepCache[key];
         if (hit && Date.now() - hit.at < EPG_DEEP_TTL) return Promise.resolve(hit.list);
         /* v2 ignores archive rows cached before XMLTV titles were fixed. */
-        var diskKey = 'epgArchive2.' + U.hash(key);
+        /* v3 invalidates schedules that may point at an obsolete duplicate ID. */
+        var diskKey = 'epgArchive3.' + U.hash(key);
         var diskHit = U.storageGet(diskKey, null);
         if (diskHit && diskHit.at && diskHit.list && Date.now() - diskHit.at < EPG_DEEP_TTL) {
             state.epgDeepCache[key] = diskHit;

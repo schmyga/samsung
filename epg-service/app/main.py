@@ -76,9 +76,10 @@ def guide_key(url: str) -> str:
 def norm_name(value: str) -> str:
     value = unicodedata.normalize("NFKC", str(value or "")).lower().replace("ё", "е")
     value = re.sub(r"^\s*(?:\[[^]]{1,8}\]|[a-zа-я]{2,4}\s*[:|•»\-–—])\s*", "", value)
-    value = re.sub(r"\([^)]*(?:hd|sd|4k|uhd|fhd|hevc|orig|ориг|[+\-]\d+)[^)]*\)", " ", value)
+    # Quality labels are aliases of the same station, but +2/+4 timezone
+    # variants are distinct channels and must never donate their EPG/logo.
+    value = re.sub(r"\([^)]*(?:hd|sd|4k|uhd|fhd|hevc|orig|ориг)[^)]*\)", " ", value)
     value = re.sub(r"\b(?:fhd|uhd|hd|sd|4k|hevc|h\.?26[45]|50fps|60fps|orig|ориг)\b", " ", value)
-    value = re.sub(r"\s+[+\-]\d{1,2}(?:\s|$)", " ", value)
     return re.sub(r"[^a-zа-я0-9]+", "", value)
 
 
@@ -277,11 +278,17 @@ async def multi(request: Request) -> JSONResponse:
         # schedule extends furthest, not an obsolete duplicate with week-old EPG.
         for row in name_rows:
             by_name.setdefault(row["name"], row["channel"])
+        latest_by_id = {str(row["channel"]): int(row["latest"] or 0) for row in name_rows}
         resolved: dict[str, list[str]] = {}
         for request_row in requests:
             cid = request_row["id"] if request_row["id"] in available else ""
-            if not cid and request_row["name"]:
-                cid = by_name.get(norm_name(request_row["name"]), "")
+            named = by_name.get(norm_name(request_row["name"]), "") if request_row["name"] else ""
+            # Keep an exact current tvg-id authoritative. If that ID is an
+            # abandoned duplicate, however, use the same-name channel whose
+            # guide is current; otherwise now/next stays empty forever.
+            if named and (not cid or (latest_by_id.get(cid, 0) < now and
+                                      latest_by_id.get(named, 0) > latest_by_id.get(cid, 0))):
+                cid = named
             if not cid:
                 continue
             resolved.setdefault(cid, []).append(request_row["key"])
@@ -319,13 +326,20 @@ def schedule(guide: str, channel: str = "", name: str = "", days: int = 7) -> di
     now = int(time.time())
     with closing(db()) as con:
         resolved = channel[:300]
-        if not resolved and name:
+        exact_latest = 0
+        if resolved:
+            exact = con.execute("SELECT COALESCE(MAX(stop),0) latest FROM programmes WHERE guide=? AND channel=?",
+                                (key, resolved)).fetchone()
+            exact_latest = int(exact["latest"] or 0) if exact else 0
+        if name:
             found = con.execute(
                 "SELECT n.channel,COALESCE(MAX(p.stop),0) latest FROM channel_names n "
                 "LEFT JOIN programmes p ON p.guide=n.guide AND p.channel=n.channel "
                 "WHERE n.guide=? AND n.name=? GROUP BY n.channel ORDER BY latest DESC LIMIT 1",
                 (key, norm_name(name)[:300])).fetchone()
-            resolved = str(found["channel"]) if found else ""
+            named_latest = int(found["latest"] or 0) if found else 0
+            if found and (not resolved or (exact_latest < now and named_latest > exact_latest)):
+                resolved = str(found["channel"])
         rows = con.execute("SELECT start,stop,title,subtitle,descr FROM programmes WHERE guide=? AND channel=? AND stop>=? AND start<=? ORDER BY start",
                            (key, resolved, now - days * 86400, now + 3 * 86400)).fetchall()
     return {"ok": True, "ready": bool(row and row["updated"]), "updated": int(row["updated"] if row else 0),
