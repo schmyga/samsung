@@ -1537,6 +1537,7 @@ var API = (function () {
             seen[key] = 1;
             if (newCats[String(it.cat)]) {
                 it.added = Math.max(Number(it.added || 0), nowSec);
+                it.newToday = true;
                 it.providerNew = true;
                 fresh.push(it);
             } else {
@@ -1579,7 +1580,8 @@ var API = (function () {
             year: s.year || '',
             genre: s.genre || '',
             plot: s.plot || '',
-            added: Number(s._androzon_fresh || 0) || m24Time(s),
+            added: Number(s._androzon_changed || 0) || m24Time(s),
+            newToday: !!s._androzon_fresh,
             providerOrder: Number(s._androzon_order === undefined ? 999999999 : s._androzon_order),
             kind: 'movie'
         };
@@ -1611,7 +1613,8 @@ var API = (function () {
             rating: s.rating || '',
             year: m24Year(s),
             genre: s.genre || '',
-            added: Number(s._androzon_fresh || 0) || m24Time(s),
+            added: Number(s._androzon_changed || 0) || m24Time(s),
+            newToday: !!s._androzon_fresh,
             providerOrder: Number(s._androzon_order === undefined ? 999999999 : s._androzon_order),
             kind: 'series'
         };
