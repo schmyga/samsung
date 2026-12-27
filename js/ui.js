@@ -884,20 +884,16 @@ var UI = (function () {
             if (isFinite(providerOrder) && providerOrder < 999999999) providerOrdered = true;
             rows.push({ it: list[i], ts: ts, ord: i, providerOrder: providerOrder });
         }
-        if (providerOrdered) {
-            rows.sort(function (a, b) {
-                var ao = isFinite(a.providerOrder) ? a.providerOrder : 999999999;
-                var bo = isFinite(b.providerOrder) ? b.providerOrder : 999999999;
-                return ao !== bo ? ao - bo : a.ord - b.ord;
-            });
-            return rows.map(function (row) { return row.it; });
-        }
-        if (!dated) return list;
+        if (!dated && !providerOrdered) return list;
         rows.sort(function (a, b) {
+            /* Real discovery/addition time is primary: today's upload is first,
+               yesterday's becomes second after the next daily batch. */
             if (a.ts && b.ts && a.ts !== b.ts) return b.ts - a.ts;
             if (a.ts && !b.ts) return -1;
             if (!a.ts && b.ts) return 1;
-            return a.ord - b.ord;
+            var ao = isFinite(a.providerOrder) ? a.providerOrder : 999999999;
+            var bo = isFinite(b.providerOrder) ? b.providerOrder : 999999999;
+            return ao !== bo ? ao - bo : a.ord - b.ord;
         });
         var out = [];
         for (var j = 0; j < rows.length; j++) out.push(rows[j].it);
@@ -1117,6 +1113,7 @@ var UI = (function () {
         return Math.max(added, seen);
     }
     function isFresh(item) {
+        if (item && item.newToday) return true;
         var ts = freshTs(item);
         if (!ts) return false;
         var now = Date.now();

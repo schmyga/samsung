@@ -543,6 +543,10 @@ def compact_vod(action: str, data: Any, now: int) -> Any:
             con.execute("INSERT OR REPLACE INTO vod_seen(kind,item_id,fingerprint,first_seen,changed_at,last_seen) VALUES(?,?,?,?,?,?)",
                         (kind, str(item_id), fingerprint, first_seen, changed_at, now))
             fresh = max(first_seen, changed_at)
+            if fresh > 0:
+                # Keep historical discovery time for stable newest-first order.
+                # The separate fresh flag expires at the next 07:00 boundary.
+                row["_androzon_changed"] = fresh
             if fresh >= cutoff:
                 row["_androzon_fresh"] = fresh
             out.append(row)
