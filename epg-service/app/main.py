@@ -80,6 +80,9 @@ def init_db() -> None:
           first_seen INTEGER NOT NULL DEFAULT 0, changed_at INTEGER NOT NULL DEFAULT 0,
           last_seen INTEGER NOT NULL, PRIMARY KEY(kind,item_id)
         );
+        CREATE TABLE IF NOT EXISTS vod_meta (
+          key TEXT PRIMARY KEY, value TEXT NOT NULL
+        );
         """)
         con.commit()
 
@@ -506,6 +509,29 @@ def compact_vod(action: str, data: Any, now: int) -> Any:
         initialized = bool(existing)
         out = []
         cutoff = berlin_day_start(now)
+        content_maxima: list[int] = []
+        global_content_max = 0
+        for raw_item in data:
+            content_max = 0
+            if kind == "series" and isinstance(raw_item, dict):
+                inner = raw_item.get("items") if isinstance(raw_item.get("items"), list) else []
+                for episode in inner:
+                    if not isinstance(episode, dict):
+                        continue
+                    for field in ("id", "stream_id"):
+                        value = str(episode.get(field, ""))
+                        if value.isdigit():
+                            content_max = max(content_max, int(value))
+                if not content_max:
+                    value = str(raw_item.get("series_id", ""))
+                    if value.isdigit():
+                        content_max = int(value)
+            content_maxima.append(content_max)
+            global_content_max = max(global_content_max, content_max)
+        previous_content_max = 0
+        if kind == "series":
+            meta = con.execute("SELECT value FROM vod_meta WHERE key='series_content_max'").fetchone()
+            previous_content_max = int(meta["value"] or 0) if meta else 0
         for position, raw in enumerate(data):
             if not isinstance(raw, dict):
                 continue
@@ -540,6 +566,13 @@ def compact_vod(action: str, data: Any, now: int) -> Any:
                 changed_at = int(old["changed_at"] or 0)
                 if str(old["fingerprint"]) != fingerprint:
                     changed_at = now
+            if kind == "series" and content_maxima[position] > 0:
+                if ((previous_content_max > 0 and content_maxima[position] > previous_content_max) or
+                        (previous_content_max == 0 and content_maxima[position] == global_content_max)):
+                    # Sharavoz often publishes a complete series without an
+                    # added timestamp/category. Episode IDs are monotonic, so
+                    # the newest content edge identifies today's series.
+                    changed_at = now
             con.execute("INSERT OR REPLACE INTO vod_seen(kind,item_id,fingerprint,first_seen,changed_at,last_seen) VALUES(?,?,?,?,?,?)",
                         (kind, str(item_id), fingerprint, first_seen, changed_at, now))
             fresh = max(first_seen, changed_at)
@@ -550,6 +583,9 @@ def compact_vod(action: str, data: Any, now: int) -> Any:
             if fresh >= cutoff:
                 row["_androzon_fresh"] = fresh
             out.append(row)
+        if kind == "series" and global_content_max > 0:
+            con.execute("INSERT OR REPLACE INTO vod_meta(key,value) VALUES('series_content_max',?)",
+                        (str(max(previous_content_max, global_content_max)),))
         con.commit()
     return out
 
@@ -591,7 +627,8 @@ def vod_proxy(body: dict[str, Any]) -> JSONResponse:
     # written to disk or logs.
     scope = "shared" if action in ("get_vod_categories", "get_series_categories",
                                     "get_vod_streams", "get_series") else hashlib.sha256(key.encode()).hexdigest()
-    signature = json.dumps([scope, action, sorted(params.items()), compact], ensure_ascii=True, separators=(",", ":"))
+    compact_version = "compact-v2" if compact else "raw"
+    signature = json.dumps([scope, action, sorted(params.items()), compact_version], ensure_ascii=True, separators=(",", ":"))
     cache_key = hashlib.sha256(signature.encode()).hexdigest()
     now = int(time.time())
     with closing(db()) as con:
@@ -607,7 +644,7 @@ def vod_proxy(body: dict[str, Any]) -> JSONResponse:
     payload = json.dumps(data, ensure_ascii=False, separators=(",", ":"))
     if scope == "shared" and key in payload:
         private_sig = json.dumps([hashlib.sha256(key.encode()).hexdigest(), action,
-                                  sorted(params.items()), compact],
+                                  sorted(params.items()), compact_version],
                                  ensure_ascii=True, separators=(",", ":"))
         cache_key = hashlib.sha256(private_sig.encode()).hexdigest()
     with closing(db()) as con:
