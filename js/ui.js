@@ -1281,7 +1281,7 @@ var UI = (function () {
             });
 
             /* Детали провайдера также спрашиваем только после остановки фокуса. */
-            if (app().details) {
+            if (app().details && !isSeries) {
                 app().details(it).then(function (d) {
                     if (!d || token !== S.infoToken) return;
                     var min = d.durSecs ? Math.max(1, Math.round(d.durSecs / 60)) : 0;
@@ -2704,13 +2704,16 @@ var UI = (function () {
         buildMovieBtns();
         qs('#ov-movie').classList.remove('hidden');
 
-        if (app().details) {
+        /* get_vod_info accepts films only. An episode ID sent as vod_id caused
+           a retry storm and could freeze the episode card over live TV. */
+        if (app().details && !epTitle) {
             app().details(item).then(function (d) {
                 if (!d || !S.movieOpen || S.movieItem !== item) return;
                 fillMovieData(d);
             }, function () {});
         }
-        app().tmdbFor(item, 'movies').then(function (meta) {
+        var tmdb = epTitle ? Promise.resolve(null) : app().tmdbFor(item, 'movies');
+        tmdb.then(function (meta) {
             if (!meta || !S.movieOpen || S.movieItem !== item) return;
             var d2 = qs('#movie-desc');
             if (!d2.textContent && meta.plot) {
@@ -2981,6 +2984,16 @@ var UI = (function () {
     function mediaLive() { return !!(S.playerMedia && S.playerMedia.live); }
 
     function openPlayer(name, sub, media) {
+        /* Playback always owns the screen. Close stale VOD overlays and
+           invalidate their asynchronous callbacks before opening live/video. */
+        S.detailOpen = false;
+        S.detailItem = null;
+        S.detailRows = [];
+        S.movieOpen = false;
+        S.movieItem = null;
+        S.movieBtns = [];
+        qs('#ov-detail').classList.add('hidden');
+        qs('#ov-movie').classList.add('hidden');
         S.playerOpen = true;
         S.playerUi = false;
         S.playerMedia = media || {};
