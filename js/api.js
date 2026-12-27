@@ -1509,17 +1509,58 @@ var API = (function () {
         return self.catsP[tab];
     };
 
+    function m24PrepareAll(cats, items) {
+        cats = cats || [];
+        items = items || [];
+        var newCats = {};
+        for (var c = 0; c < cats.length; c++) {
+            var name = String(cats[c].name || '');
+            if (/(?:новинки|новые\s+(?:поступления|фильмы|сериалы)|последн[^,]{0,24}добав|new\s+arrivals|latest|recent|neuheiten|aktuell)/i.test(name)) {
+                newCats[String(cats[c].id)] = 1;
+            }
+        }
+        var nowSec = Math.floor(Date.now() / 1000), fresh = [], rest = [], seen = {}, ordered = [];
+        /* Prefer the copy from the provider's new category when a title is
+           duplicated in several collections. */
+        for (var p = 0; p < items.length; p++) if (items[p] && newCats[String(items[p].cat)]) ordered.push(items[p]);
+        for (var q = 0; q < items.length; q++) if (items[q] && !newCats[String(items[q].cat)]) ordered.push(items[q]);
+        for (var i = 0; i < ordered.length; i++) {
+            var it = ordered[i];
+            if (!it) continue;
+            /* Media24 repeats one title under several category/collection IDs.
+               In «Все» it must be one card; the first provider occurrence wins. */
+            var titleKey = String(it.name || '').toLowerCase().replace(/ё/g, 'е')
+                .replace(/[^0-9a-zа-я]+/gi, '');
+            var key = String(it.kind || '') + '|' + titleKey + '|' + String(it.year || '');
+            if (!titleKey) key = String(it.kind || '') + '|id|' + String(it.id);
+            if (seen[key]) continue;
+            seen[key] = 1;
+            if (newCats[String(it.cat)]) {
+                it.added = Math.max(Number(it.added || 0), nowSec);
+                it.providerNew = true;
+                fresh.push(it);
+            } else {
+                rest.push(it);
+            }
+        }
+        /* The provider's own daily-new category is authoritative. Keep its
+           order, then append the remaining catalogue in original order. */
+        var out = fresh.concat(rest);
+        for (var o = 0; o < out.length; o++) out[o].providerOrder = o;
+        return out;
+    }
+
     M24Json.prototype.loadVod = function () {
         var self = this;
         return Promise.all([self.loadCats('movies'), self.fetchAll('movies')]).then(function (parts) {
-            return { cats: parts[0], items: parts[1] || [], lazy: false };
+            return { cats: parts[0], items: m24PrepareAll(parts[0], parts[1]), lazy: false };
         });
     };
 
     M24Json.prototype.loadSeries = function () {
         var self = this;
         return Promise.all([self.loadCats('series'), self.fetchAll('series')]).then(function (parts) {
-            return { cats: parts[0], items: parts[1] || [], lazy: false };
+            return { cats: parts[0], items: m24PrepareAll(parts[0], parts[1]), lazy: false };
         });
     };
 
