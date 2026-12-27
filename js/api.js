@@ -1509,14 +1509,21 @@ var API = (function () {
         return self.catsP[tab];
     };
 
-    function m24PrepareAll(cats, items) {
+    function m24PrepareAll(cats, items, tab) {
         cats = cats || [];
         items = items || [];
-        var newCats = {};
+        var newCats = {}, newCatNames = [];
         for (var c = 0; c < cats.length; c++) {
             var name = String(cats[c].name || '');
-            if (/(?:новинки|новые\s+(?:поступления|фильмы|сериалы)|последн[^,]{0,24}добав|new\s+arrivals|latest|recent|neuheiten|aktuell)/i.test(name)) {
+            var standardNew = /(?:новинки|новые\s+(?:поступления|фильмы|сериалы)|последн[^,]{0,24}добав|new\s+arrivals|latest|recent|neuheiten|aktuell)/i.test(name);
+            /* Series providers often call the daily batch simply «Обновления»
+               or «Добавленные сериалы», rather than «Новые сериалы». */
+            var seriesNew = tab === 'series' &&
+                (/(?:сериал[^,]{0,28}(?:нов|обнов|добав)|(?:нов|обнов|добав)[^,]{0,28}сериал)/i.test(name) ||
+                 /^\s*(?:новое|обновления|добавленные)\s*$/i.test(name));
+            if (standardNew || seriesNew) {
                 newCats[String(cats[c].id)] = 1;
+                newCatNames.push(name);
             }
         }
         var nowSec = Math.floor(Date.now() / 1000), fresh = [], rest = [], seen = {}, ordered = [];
@@ -1548,20 +1555,22 @@ var API = (function () {
            order, then append the remaining catalogue in original order. */
         var out = fresh.concat(rest);
         for (var o = 0; o < out.length; o++) out[o].providerOrder = o;
+        if (U.log) U.log('I', 'vod', String(tab || 'catalogue') + ' daily · categories=' +
+            (newCatNames.join(', ') || 'none') + ' · fresh=' + fresh.length + ' · total=' + out.length);
         return out;
     }
 
     M24Json.prototype.loadVod = function () {
         var self = this;
         return Promise.all([self.loadCats('movies'), self.fetchAll('movies')]).then(function (parts) {
-            return { cats: parts[0], items: m24PrepareAll(parts[0], parts[1]), lazy: false };
+            return { cats: parts[0], items: m24PrepareAll(parts[0], parts[1], 'movies'), lazy: false };
         });
     };
 
     M24Json.prototype.loadSeries = function () {
         var self = this;
         return Promise.all([self.loadCats('series'), self.fetchAll('series')]).then(function (parts) {
-            return { cats: parts[0], items: m24PrepareAll(parts[0], parts[1]), lazy: false };
+            return { cats: parts[0], items: m24PrepareAll(parts[0], parts[1], 'series'), lazy: false };
         });
     };
 
