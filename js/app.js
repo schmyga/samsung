@@ -769,15 +769,16 @@ var App = (function () {
                     key: U.hash(channelKey(list[n])), id: String(list[n].epgId || ''),
                     name: String(list[n].name || '')
                 });
-                function requestMulti(attempt) {
+                function requestMulti(warmAttempt, networkAttempt) {
+                    var timeout = list.length > 1500 ? 15000 : 10000;
                     return U.request(api + '/v1/multi', {
-                        method: 'POST', type: 'json', timeout: 8000,
+                        method: 'POST', type: 'json', timeout: timeout,
                         headers: { 'Content-Type': 'application/json' },
                         body: JSON.stringify({ guide: guide, channels: ids })
                     }).then(function (data) {
-                        if (data && !data.ready && attempt < 10) {
+                        if (data && !data.ready && warmAttempt < 10) {
                             return new Promise(function (resolve) { setTimeout(resolve, 1000); })
-                                .then(function () { return requestMulti(attempt + 1); });
+                                .then(function () { return requestMulti(warmAttempt + 1, networkAttempt); });
                         }
                         var matched = applyServiceRows(list, data && data.channels, data && data.logos);
                         if (data && data.ready && data.channels) {
@@ -790,9 +791,16 @@ var App = (function () {
                         var fallbackCount = data && data.fallbacks ? Object.keys(data.fallbacks).length : 0;
                         if (U.log) U.log('I', 'epg', 'API multi · matched=' + matched + '/' + list.length +
                             ' · fallback=' + fallbackCount + ' · ' + String(data && data.status || 'error'));
+                    }).catch(function (err) {
+                        if (networkAttempt >= 3) throw err;
+                        var delays = [2500, 8000, 20000];
+                        if (U.log) U.log('I', 'epg', 'API multi retry ' + (networkAttempt + 1) + '/3');
+                        return new Promise(function (resolve) {
+                            setTimeout(resolve, delays[networkAttempt] || 20000);
+                        }).then(function () { return requestMulti(warmAttempt, networkAttempt + 1); });
                     });
                 }
-                jobs.push(requestMulti(0).catch(function (err) {
+                jobs.push(requestMulti(0, 0).catch(function (err) {
                     if (U.log) U.log('E', 'epg', 'API multi failed · ' + String(err && err.message || err));
                 }));
             })(order[g], groups[order[g]]);

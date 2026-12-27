@@ -758,7 +758,8 @@ var UI = (function () {
     function applyData(tab, keepCat, focus) {
         var prevId = keepCat && S.cats[S.catIdx] ? S.cats[S.catIdx].id : '';
         buildCatList(tab);
-        S.catIdx = tab === 'live' ? Math.min(2, S.cats.length - 1) : 0;
+        /* ТВ всегда открывается в «Все», а не в первой группе провайдера. */
+        S.catIdx = 0;
         if (prevId) {
             for (var i = 0; i < S.cats.length; i++) {
                 if (String(S.cats[i].id) === String(prevId)) { S.catIdx = i; break; }
@@ -766,6 +767,22 @@ var UI = (function () {
         }
         renderCats();
         applyFilter(true);
+        /* В группе «Все» сохраняем позицию последнего/уже играющего канала,
+           чтобы после запуска список не прыгал на канал №1. */
+        if (tab === 'live' && app().liveContext) {
+            var liveCtx = app().liveContext();
+            if (liveCtx && liveCtx.id !== undefined && liveCtx.id !== null) {
+                for (var li = 0; li < S.view.length; li++) {
+                    if (String(S.view[li].id) === String(liveCtx.id)) {
+                        S.itemIdx = li;
+                        S.page = Math.floor(li / pageSize());
+                        renderItems();
+                        renderInfo();
+                        break;
+                    }
+                }
+            }
+        }
         /* фоновые перерисовки не должны уводить фокус из открытого окна
            (карточка сериала/фильма) на сетку под ним */
         if (focus !== false && !overlayOpen()) focusZone();
