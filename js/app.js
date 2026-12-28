@@ -774,7 +774,10 @@ var App = (function () {
                     name: String(list[n].name || '')
                 });
                 function requestMulti(warmAttempt, networkAttempt) {
-                    var timeout = list.length > 1500 ? 15000 : 10000;
+                    /* A first build of a large guide can take 20–45 seconds.
+                       A short timeout launches duplicate expensive jobs and
+                       delays readiness even more. */
+                    var timeout = list.length > 1500 ? 60000 : 30000;
                     return U.request(api + '/v1/multi', {
                         method: 'POST', type: 'json', timeout: timeout,
                         headers: { 'Content-Type': 'application/json' },
@@ -892,13 +895,14 @@ var App = (function () {
             ensureTab('live').then(function () {
                 state.status = 'ok';
                 state.loadedAt = Date.now();
-                /* Список открывается сразу; локальный снимок применяется
-                   синхронно, а единый компактный запрос обновляет его в фоне. */
-                warmStart();
-                bootReady(function () {
-                    UI.bootFinish(function () {
-                        enterBrowse();
-                        startPolling();
+                /* On cached-profile startup, too, keep the splash until the
+                   native M3U EPG/logo synchronization has finished. */
+                warmStart().then(function () {
+                    bootReady(function () {
+                        UI.bootFinish(function () {
+                            enterBrowse();
+                            startPolling();
+                        });
                     });
                 });
             }, function () {
@@ -2603,6 +2607,7 @@ var App = (function () {
     }
 
     function onTick(info) {
+        if (window.UI && UI.streamWaiting) UI.streamWaiting(false);
         if (isCatchupPlaying()) {
             var cp = catchupProgress();
             if (cp) {
@@ -2654,6 +2659,7 @@ var App = (function () {
         function open(url) {
             if (token !== state.playToken) return;
             if (U.log) U.log('I', opts.live ? 'live' : 'player', 'open ' + U.safeUrl(url));
+            if (window.UI && UI.streamWaiting) UI.streamWaiting(true);
             window.Player.play(url, {
                 live: opts.live,
                 startAt: opts.startAt || 0,
