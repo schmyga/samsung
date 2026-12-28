@@ -564,7 +564,11 @@ def compact_vod(action: str, data: Any, now: int) -> Any:
             else:
                 first_seen = int(old["first_seen"] or 0)
                 changed_at = int(old["changed_at"] or 0)
-                if str(old["fingerprint"]) != fingerprint:
+                # Film metadata is routinely rewritten in bulk by Sharavoz.
+                # That is not a new arrival: only a previously unseen film may
+                # receive today's badge. Keep series fingerprint handling for
+                # whole-series catalogue changes.
+                if kind == "series" and str(old["fingerprint"]) != fingerprint:
                     changed_at = now
             if kind == "series" and content_maxima[position] > 0:
                 if ((previous_content_max > 0 and content_maxima[position] > previous_content_max) or
@@ -575,7 +579,7 @@ def compact_vod(action: str, data: Any, now: int) -> Any:
                     changed_at = now
             con.execute("INSERT OR REPLACE INTO vod_seen(kind,item_id,fingerprint,first_seen,changed_at,last_seen) VALUES(?,?,?,?,?,?)",
                         (kind, str(item_id), fingerprint, first_seen, changed_at, now))
-            fresh = max(first_seen, changed_at)
+            fresh = first_seen if kind == "movies" else max(first_seen, changed_at)
             if fresh > 0:
                 # Keep historical discovery time for stable newest-first order.
                 # The separate fresh flag expires at the next 07:00 boundary.
@@ -627,7 +631,7 @@ def vod_proxy(body: dict[str, Any]) -> JSONResponse:
     # written to disk or logs.
     scope = "shared" if action in ("get_vod_categories", "get_series_categories",
                                     "get_vod_streams", "get_series") else hashlib.sha256(key.encode()).hexdigest()
-    compact_version = "compact-v2" if compact else "raw"
+    compact_version = "compact-v3" if compact else "raw"
     signature = json.dumps([scope, action, sorted(params.items()), compact_version], ensure_ascii=True, separators=(",", ":"))
     cache_key = hashlib.sha256(signature.encode()).hexdigest()
     now = int(time.time())

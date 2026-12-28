@@ -3126,7 +3126,9 @@ var UI = (function () {
     function updatePlayerProgress(info) {
         if (!S.playerOpen) return;
         S.lastInfo = info || S.lastInfo || { live: mediaLive() };
-        if (S.playerUi && !qs('#p-res').textContent) updateOsdRes();
+        /* Re-probe while the OSD is visible: AVPlay initially reports the
+           previous channel and only later publishes the current dimensions. */
+        if (S.playerUi) updateOsdRes();
         if (mediaLive()) {
             var now = S.playerMedia && S.playerMedia.now;
             qs('#p-time-cur').textContent = U.fmtClock(Date.now());
@@ -3361,7 +3363,7 @@ var UI = (function () {
         }
         if (code === K.GREEN) { switchAudio(); return true; }
         if (code === K.YELLOW) { switchAspect(); return true; }
-        if (code === K.INFO) { showSupport(); return true; }
+        if (code === K.INFO) { showOsd(); return true; }
         if (code === K.PLAY || code === K.PAUSE || code === K.PLAYPAUSE ||
             code === K.GUIDE) {
             playerPlayKey();
@@ -3420,10 +3422,11 @@ var UI = (function () {
         var st = actStatus();
         return [
             { k: T('settings.language'), v: window.I18N.name(), action: 'lang' },
+            { k: T('settings.clock'), v: U.storageGet('showClock', true) !== false ? T('settings.on') : T('settings.off'), action: 'clock' },
             {
                 k: T('settings.mac'),
                 v: (S.macKind === 'mac' && S.mac) ? S.mac : T('wait.macUnavailable'),
-                action: null
+                action: 'mac'
             },
             { k: T('settings.refresh'), v: '', btn: T('settings.refreshBtn'), action: 'refresh' },
             {
@@ -3484,6 +3487,12 @@ var UI = (function () {
         var item = items[S.settingsIdx];
         var act = item && item.action;
         if (act === 'lang') { app().setLang(window.I18N.cycle(1)); return; }
+        if (act === 'clock') {
+            U.storageSet('showClock', !(U.storageGet('showClock', true) !== false));
+            renderSettings();
+            focusSettings(S.settingsIdx);
+            return;
+        }
         if (act === 'refresh' || act === 'update') { app().restart(); return; }
     }
 
@@ -3500,7 +3509,8 @@ var UI = (function () {
             return true;
         }
         if (code === K.ENTER) {
-            if (S.settingsIdx === 1) journalSecretOk();
+            var selected = settingsItems()[S.settingsIdx] || {};
+            if (selected.action === 'mac') journalSecretOk();
             else activateSettings();
             return true;
         }
@@ -3660,10 +3670,16 @@ var UI = (function () {
 
         setInterval(function () {
             var d = new Date();
-            qs('#clock').textContent = U.pad2(d.getHours()) + ':' + U.pad2(d.getMinutes());
+            var clockText = U.pad2(d.getHours()) + ':' + U.pad2(d.getMinutes());
+            qs('#clock').textContent = clockText;
+            qs('#player-clock').textContent = clockText;
+            qs('#player-clock').classList.toggle('hidden', U.storageGet('showClock', true) === false);
         }, 10000);
         var now = new Date();
-        qs('#clock').textContent = U.pad2(now.getHours()) + ':' + U.pad2(now.getMinutes());
+        var initialClock = U.pad2(now.getHours()) + ':' + U.pad2(now.getMinutes());
+        qs('#clock').textContent = initialClock;
+        qs('#player-clock').textContent = initialClock;
+        qs('#player-clock').classList.toggle('hidden', U.storageGet('showClock', true) === false);
     }
 
     function setProfileName(name) {

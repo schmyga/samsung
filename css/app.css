@@ -505,6 +505,9 @@ body.playing #app, html.playing #app { background: transparent; }
 
 /* ---------- player ---------- */
 #ov-player { background: transparent; pointer-events: none; z-index: 40; }
+.player-clock { position: absolute; top: 24px; left: 30px; padding: 8px 14px; border-radius: 8px;
+    background: rgba(7,10,18,.62); color: #fff; font-size: 30px; font-weight: 600;
+    font-variant-numeric: tabular-nums; text-shadow: 0 2px 5px #000; }
 .p-bottom {
     position: absolute; left: 0; bottom: 0; width: 100%; padding: 34px 60px 40px;
     background: linear-gradient(0deg, rgba(0,0,0,.9) 0%, rgba(0,0,0,.55) 55%, rgba(0,0,0,0) 100%);
