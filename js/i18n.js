@@ -183,6 +183,9 @@ var I18N = (function () {
 
             'settings.title': 'Настройки',
             'settings.language': 'Язык',
+            'settings.clock': 'Часы при просмотре',
+            'settings.on': 'Включены',
+            'settings.off': 'Выключены',
             'settings.mac': 'MAC устройства',
             'settings.refresh': 'Обновить каналы и медиатеку',
             'settings.refreshBtn': 'Обновить',
@@ -412,6 +415,9 @@ var I18N = (function () {
 
             'settings.title': 'Einstellungen',
             'settings.language': 'Sprache',
+            'settings.clock': 'Uhr beim Fernsehen',
+            'settings.on': 'Ein',
+            'settings.off': 'Aus',
             'settings.mac': 'MAC des Geräts',
             'settings.refresh': 'Sender & Mediathek aktualisieren',
             'settings.refreshBtn': 'Aktualisieren',
@@ -641,6 +647,9 @@ var I18N = (function () {
 
             'settings.title': 'Settings',
             'settings.language': 'Language',
+            'settings.clock': 'Clock while watching',
+            'settings.on': 'On',
+            'settings.off': 'Off',
             'settings.mac': 'Device MAC',
             'settings.refresh': 'Refresh channels & library',
             'settings.refreshBtn': 'Refresh',

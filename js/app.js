@@ -425,10 +425,14 @@ var App = (function () {
                 UI.reload();
                 if (UI.state.screen === 'settings') UI.applyLang();
             } else {
-                warmStart();
-                bootReady(function () {
-                    UI.loadingStop();
-                    UI.bootFinish(function () { enterBrowse(); });
+                /* Keep the splash up until native M3U logos and current EPG
+                   have completed the same synchronization that a manual
+                   refresh performs. This avoids an empty first live screen. */
+                warmStart().then(function () {
+                    bootReady(function () {
+                        UI.loadingStop();
+                        UI.bootFinish(function () { enterBrowse(); });
+                    });
                 });
             }
         }, function () {
@@ -2663,6 +2667,10 @@ var App = (function () {
                     if (token !== state.playToken) return;
                     if (msg) lastMsg = msg;
                     if (U.log) U.log('E', opts.live ? 'live' : 'player', String(msg || 'playback error'));
+                    /* Catch-up servers sometimes close a valid short HLS chunk
+                       as an error. Continue from its real edge instead of
+                       cycling through unrelated URL syntaxes. */
+                    if (typeof opts.onInterrupt === 'function' && opts.onInterrupt()) return;
                     attempt();
                 }
             }).then(function () {
@@ -2671,6 +2679,7 @@ var App = (function () {
                     if (U.log) U.log('I', opts.live ? 'live' : 'player', 'opened');
                     state.failCount = 0;
                     state.failAt = 0;
+                    if (typeof opts.onOpened === 'function') opts.onOpened();
                 }
             }, function (err) {
                 if (token !== state.playToken) return;
@@ -3073,7 +3082,16 @@ var App = (function () {
         if (changed) UI.setPlayerNow(prog.title, prog.stop, prog.start);
         playVariants(links, {
             live: false,
-            onEnd: continueCatchup,
+            onOpened: function () { ctx.chunkOpenedAt = Date.now(); },
+            onEnd: function () { continueCatchup(false); },
+            onInterrupt: function () {
+                /* An immediate failure means this URL form is unsupported and
+                   must fall through to the next variant. A chunk that played
+                   for several seconds is valid; resume at its measured edge. */
+                if (!ctx.chunkOpenedAt || Date.now() - ctx.chunkOpenedAt < 5000) return false;
+                continueCatchup(true);
+                return true;
+            },
             onFail: function () {
                 if (U.log) U.log('E', 'archive', 'all stream variants failed');
                 catchupBackLive(channel, ctx, 'stream failure');
@@ -3137,7 +3155,7 @@ var App = (function () {
        отдал архив куском до момента запроса, докручиваем остаток передачи
        с места обрыва. Список передач берём из уже открытого гида, поэтому
        на склейке нет ни одного сетевого запроса. */
-    function continueCatchup() {
+    function continueCatchup(interrupted) {
         var ctx = state.catchupCtx;
         if (!ctx || !ctx.now || state.now !== ctx.now) { stopPlayer(); return; }
         var ch = ctx.channel;
@@ -3151,8 +3169,11 @@ var App = (function () {
            диапазон. Для растущего архива это надёжнее native position: Tizen
            иногда возвращает сегментную базу и после вычитания получается ноль,
            из-за чего продолжение ошибочно открывалось снова с начала передачи. */
-        var measuredEdge = (ctx.startAbs || prog.start) + played;
-        var edge = ctx.requestStop && ctx.requestStop > measuredEdge
+        var wallPlayed = ctx.chunkOpenedAt ? Math.max(0, Date.now() - ctx.chunkOpenedAt) : 0;
+        var measuredEdge = (ctx.startAbs || prog.start) + Math.max(played, wallPlayed);
+        /* A clean completion represents the requested range. On a server-side
+           chunk interruption only advance by actually played/wall time. */
+        var edge = !interrupted && ctx.requestStop && ctx.requestStop > measuredEdge
             ? ctx.requestStop : measuredEdge;
         var nowTs = Date.now();
 

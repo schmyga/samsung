@@ -894,6 +894,9 @@ var Player = (function () {
         var size = null;
         var hasVideo = false;
         if (st.mode === MODE_AV && st.av) {
+            /* AVPlay can expose the previous channel's dimensions briefly
+               after open. Never accept a size during that stale window. */
+            if (Date.now() - (st.startedAt || 0) < 1800) return null;
             try {
                 if (typeof st.av.getCurrentStreamInfo === 'function') {
                     st.videoProbe = true;
