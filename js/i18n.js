@@ -176,6 +176,7 @@ var I18N = (function () {
             'series.episode': 'Серия',
 
             'player.movie': 'Фильм',
+            'player.connecting': 'Соединение',
             'player.episode': 'Серия',
             'player.paused': 'Пауза',
             'player.hintLive': 'OK — список каналов · ▲▼ — канал · <span class="kdot k-green"></span> звук · <span class="kdot k-yellow"></span> формат · <span class="kdot k-blue"></span> настройки · BACK — выход',
@@ -408,6 +409,7 @@ var I18N = (function () {
             'series.episode': 'Folge',
 
             'player.movie': 'Film',
+            'player.connecting': 'Verbindung',
             'player.episode': 'Folge',
             'player.paused': 'Pause',
             'player.hintLive': 'OK — Senderliste · ▲▼ — Sender · <span class="kdot k-green"></span> Audio · <span class="kdot k-yellow"></span> Format · <span class="kdot k-blue"></span> Einstellungen · BACK — beenden',
@@ -640,6 +642,7 @@ var I18N = (function () {
             'series.episode': 'Episode',
 
             'player.movie': 'Movie',
+            'player.connecting': 'Connecting',
             'player.episode': 'Episode',
             'player.paused': 'Paused',
             'player.hintLive': 'OK — channel list · ▲▼ — channel · <span class="kdot k-green"></span> audio · <span class="kdot k-yellow"></span> aspect · <span class="kdot k-blue"></span> settings · BACK — exit',

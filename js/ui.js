@@ -2988,11 +2988,7 @@ var UI = (function () {
         if (!cover) return;
         if (S.transitionTimer) { clearTimeout(S.transitionTimer); S.transitionTimer = null; }
         if (on) {
-            var m = S.playerMedia || {};
-            qs('#stream-transition-name').textContent = qs('#p-name').textContent || '';
-            var logo = qs('#stream-transition-logo');
-            if (m.icon) { logo.src = m.icon; logo.style.visibility = 'visible'; }
-            else logo.style.visibility = 'hidden';
+            qs('#stream-transition-text').textContent = T('player.connecting');
             cover.classList.remove('hidden');
         } else {
             /* Let the first decoded frame reach the screen before uncovering. */
