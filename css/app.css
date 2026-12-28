@@ -508,6 +508,13 @@ body.playing #app, html.playing #app { background: transparent; }
 .player-clock { position: absolute; top: 24px; left: 30px; padding: 8px 14px; border-radius: 8px;
     background: rgba(7,10,18,.62); color: #fff; font-size: 30px; font-weight: 600;
     font-variant-numeric: tabular-nums; text-shadow: 0 2px 5px #000; }
+.stream-transition { position: absolute; inset: 0; z-index: 2; display: flex; flex-direction: column;
+    align-items: center; justify-content: center; background: #090b10; color: #f5f1ea; }
+.stream-transition-logo { width: 170px; height: 170px; object-fit: contain; margin-bottom: 28px;
+    border-radius: 18px; background: rgba(255,255,255,.06); }
+.stream-transition-name { max-width: 1100px; font-size: 34px; font-weight: 700; text-align: center; }
+.stream-transition-spinner { width: 42px; height: 42px; margin-top: 30px; border: 5px solid #414853;
+    border-top-color: #e8b54a; border-radius: 50%; animation: spin 1s linear infinite; }
 .p-bottom {
     position: absolute; left: 0; bottom: 0; width: 100%; padding: 34px 60px 40px;
     background: linear-gradient(0deg, rgba(0,0,0,.9) 0%, rgba(0,0,0,.55) 55%, rgba(0,0,0,0) 100%);

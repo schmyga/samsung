@@ -41,7 +41,7 @@ var UI = (function () {
         movieOpen: false, movieItem: null, movieEpTitle: '', movieBtns: [], movieIdx: 0, moviePos: 0,
         failSplashTimer: null, failSplashOn: false,
         playerOpen: false, playerUi: false,
-        playerMedia: null, osdTimer: null, osdStop: 0, lastInfo: null,
+        playerMedia: null, osdTimer: null, osdStop: 0, lastInfo: null, transitionTimer: null,
         browseOver: false,
         supportOpen: false, blocked: false, blockedKind: '', deviceId: '',
         waitMode: 'activation',
@@ -2983,6 +2983,26 @@ var UI = (function () {
 
     function mediaLive() { return !!(S.playerMedia && S.playerMedia.live); }
 
+    function streamWaiting(on) {
+        var cover = qs('#stream-transition');
+        if (!cover) return;
+        if (S.transitionTimer) { clearTimeout(S.transitionTimer); S.transitionTimer = null; }
+        if (on) {
+            var m = S.playerMedia || {};
+            qs('#stream-transition-name').textContent = qs('#p-name').textContent || '';
+            var logo = qs('#stream-transition-logo');
+            if (m.icon) { logo.src = m.icon; logo.style.visibility = 'visible'; }
+            else logo.style.visibility = 'hidden';
+            cover.classList.remove('hidden');
+        } else {
+            /* Let the first decoded frame reach the screen before uncovering. */
+            S.transitionTimer = setTimeout(function () {
+                S.transitionTimer = null;
+                cover.classList.add('hidden');
+            }, 250);
+        }
+    }
+
     function openPlayer(name, sub, media) {
         /* Playback always owns the screen. Close stale VOD overlays and
            invalidate their asynchronous callbacks before opening live/video. */
@@ -3020,6 +3040,7 @@ var UI = (function () {
         setPlayerHint(media && media.live ? T('player.hintLive') : T('player.hintVod'));
 
         qs('#ov-player').classList.remove('hidden');
+        streamWaiting(true);
         qs('#scr-browse').classList.remove('show');
         qs('#ov-loading').classList.add('hidden');
         if (media && media.audio) radioStart(name);
@@ -3706,6 +3727,7 @@ var UI = (function () {
         setWaitRetry: setWaitRetry,
         openPlayer: openPlayer,
         closePlayer: closePlayer,
+        streamWaiting: streamWaiting,
         updatePlayerProgress: updatePlayerProgress,
         setPlayerHint: setPlayerHint,
         setPlayerSub: setPlayerSub,
