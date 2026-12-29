@@ -34,6 +34,10 @@ $TXT = array(
         'provider_key_hint' => 'Issued by the provider after payment.',
         'provider_vod_key' => 'Video library key',
         'provider_vod_key_hint' => 'Separate key for the film library, if the provider issues one.',
+        'edem_tv' => 'Direct TV playlist link',
+        'edem_tv_hint' => 'Copy the complete direct M3U8 link from Playlist — not the stream access key.',
+        'edem_vod' => 'Mediatheque portal string',
+        'edem_vod_hint' => 'Copy the complete portal::[key:…]http://…/api/v1/ value from Mediatheque.',
         'playlists' => 'TV playlists (up to 5)',
         'vod_playlist' => 'Movie playlist (m3u)',
         'vod_playlist_hint' => 'Optional: it will show up in the Movies section on the TV. Series are available only from the provider.',
@@ -94,6 +98,10 @@ $TXT = array(
         'provider_key_hint' => 'Wird vom Anbieter nach der Zahlung ausgegeben.',
         'provider_vod_key' => 'Videothek-Schlüssel',
         'provider_vod_key_hint' => 'Eigener Schlüssel für die Videothek, falls der Anbieter einen ausgibt.',
+        'edem_tv' => 'Direkter TV-Playlist-Link',
+        'edem_tv_hint' => 'Den vollständigen direkten M3U8-Link aus Playlist kopieren — nicht den Zugangsschlüssel.',
+        'edem_vod' => 'Mediathek-Portalzeile',
+        'edem_vod_hint' => 'Den vollständigen Wert portal::[key:…]http://…/api/v1/ aus Mediathek kopieren.',
         'playlists' => 'TV-Playlists (bis zu 5)',
         'vod_playlist' => 'Film-Playlist (m3u)',
         'vod_playlist_hint' => 'Optional: erscheint auf dem Fernseher im Bereich Filme. Serien gibt es nur vom Anbieter.',
@@ -154,6 +162,10 @@ $TXT = array(
         'provider_key_hint' => 'Ключ выдаёт провайдер после оплаты.',
         'provider_vod_key' => 'Ключ видеотеки',
         'provider_vod_key_hint' => 'Отдельный ключ для фильмов и сериалов, если провайдер его выдаёт.',
+        'edem_tv' => 'Прямая ссылка на ТВ-плейлист',
+        'edem_tv_hint' => 'Скопируйте целиком прямую ссылку M3U8 из раздела «Плейлист», а не ключ доступа к потокам.',
+        'edem_vod' => 'Строка портала медиатеки',
+        'edem_vod_hint' => 'Скопируйте целиком строку portal::[key:…]http://…/api/v1/ из раздела «Медиатека».',
         'playlists' => 'Плейлисты ТВ (до 5)',
         'vod_playlist' => 'Плейлист с фильмами (m3u)',
         'vod_playlist_hint' => 'Необязательно: появится на ТВ в разделе «Фильмы». Сериалы доступны только у провайдера.',
@@ -696,16 +708,16 @@ button[type=submit]:hover { background: linear-gradient(180deg, #ffffff 0%, #e3d
             <?php endforeach; ?>
         </select>
         <div id="prov-key" class="<?= $providerIn !== '' ? '' : 'hidden' ?>">
-            <label for="provider_key"><?= e($T['provider_key']) ?></label>
+            <label id="provider-key-label" for="provider_key"><?= e($T['provider_key']) ?></label>
             <input id="provider_key" name="provider_key" type="text" value="<?= e($providerKey) ?>" maxlength="300"
                    placeholder="<?= e($T['placeholder_key']) ?>">
-            <div class="hint"><?= e($T['provider_key_hint']) ?></div>
+            <div id="provider-key-hint" class="hint"><?= e($T['provider_key_hint']) ?></div>
         </div>
         <div id="prov-vod-key" class="<?= ($providerIn !== '' && isset($providers[$providerIn]) && provider_needs_vod_key($providers[$providerIn]['vod'])) ? '' : 'hidden' ?>">
-            <label for="provider_vod_key"><?= e($T['provider_vod_key']) ?></label>
+            <label id="provider-vod-key-label" for="provider_vod_key"><?= e($T['provider_vod_key']) ?></label>
             <input id="provider_vod_key" name="provider_vod_key" type="text" value="<?= e($providerVodKey) ?>" maxlength="300"
                    placeholder="<?= e($T['placeholder_key']) ?>">
-            <div class="hint"><?= e($T['provider_vod_key_hint']) ?></div>
+            <div id="provider-vod-key-hint" class="hint"><?= e($T['provider_vod_key_hint']) ?></div>
         </div>
 
         <div class="sect">
@@ -906,6 +918,18 @@ button[type=submit]:hover { background: linear-gradient(180deg, #ffffff 0%, #e3d
     var sel = document.getElementById('provider');
     var key = document.getElementById('prov-key');
     var vkey = document.getElementById('prov-vod-key');
+    var keyLabel = document.getElementById('provider-key-label');
+    var keyHint = document.getElementById('provider-key-hint');
+    var vodLabel = document.getElementById('provider-vod-key-label');
+    var vodHint = document.getElementById('provider-vod-key-hint');
+    var normalText = <?= json_encode(array(
+        'key' => $T['provider_key'], 'keyHint' => $T['provider_key_hint'],
+        'vod' => $T['provider_vod_key'], 'vodHint' => $T['provider_vod_key_hint']
+    ), JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES) ?>;
+    var edemText = <?= json_encode(array(
+        'key' => $T['edem_tv'], 'keyHint' => $T['edem_tv_hint'],
+        'vod' => $T['edem_vod'], 'vodHint' => $T['edem_vod_hint']
+    ), JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES) ?>;
     function syncProvider() {
         var own = !sel || sel.value === '';
         if (key) key.className = own ? 'hidden' : '';
@@ -915,6 +939,15 @@ button[type=submit]:hover { background: linear-gradient(180deg, #ffffff 0%, #e3d
             need = !!(opt && opt.getAttribute('data-vodkey') === '1');
         }
         if (vkey) vkey.className = (own || !need) ? 'hidden' : '';
+        var text = sel && sel.value === 'edem' ? edemText : normalText;
+        if (keyLabel) keyLabel.textContent = text.key;
+        if (keyHint) keyHint.textContent = text.keyHint;
+        if (vodLabel) vodLabel.textContent = text.vod;
+        if (vodHint) vodHint.textContent = text.vodHint;
+        var keyInput = document.getElementById('provider_key');
+        var vodInput = document.getElementById('provider_vod_key');
+        if (keyInput) keyInput.placeholder = sel && sel.value === 'edem' ? 'https://…/playlist.m3u8' : <?= json_encode($T['placeholder_key']) ?>;
+        if (vodInput) vodInput.placeholder = sel && sel.value === 'edem' ? 'portal::[key:…]http://…/api/v1/' : <?= json_encode($T['placeholder_key']) ?>;
     }
     if (sel) {
         sel.addEventListener('change', syncProvider);

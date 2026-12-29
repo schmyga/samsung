@@ -673,6 +673,16 @@ function providers_default()
             'vod' => 'https://app.media24.cc/json/c',
             'epg' => '',
         ),
+        /* Edem/iLookTV issues two independent links. The TV direct-playlist
+           token cannot be derived from the stream access key, and the
+           mediatheque host can change. Ask for the two complete values shown
+           in the account instead of hard-coding a customer's domains. */
+        'edem' => array(
+            'name' => 'Edem / iLookTV',
+            'live' => '{keyraw}',
+            'vod' => '{vodkeyraw}',
+            'epg' => '',
+        ),
     );
 }
 
@@ -703,11 +713,14 @@ function providers_load()
 function provider_apply($tpl, $key, $mac, $vodKey = '')
 {
     $plain = str_replace(':', '', norm_mac($mac));
-    $k = rawurlencode(trim((string)$key));
-    $v = rawurlencode(trim((string)$vodKey));
+    $keyRaw = trim((string)$key);
+    $vodKeyRaw = trim((string)$vodKey);
+    $k = rawurlencode($keyRaw);
+    $v = rawurlencode($vodKeyRaw);
     return trim(str_replace(
-        array('{key}', '{KEY}', '{vodkey}', '{VODKEY}', '{mac}'),
-        array($k, $k, $v, $v, $plain),
+        array('{key}', '{KEY}', '{vodkey}', '{VODKEY}', '{keyraw}', '{KEYRAW}',
+              '{vodkeyraw}', '{VODKEYRAW}', '{mac}'),
+        array($k, $k, $v, $v, $keyRaw, $keyRaw, $vodKeyRaw, $vodKeyRaw, $plain),
         (string)$tpl
     ));
 }
@@ -716,7 +729,7 @@ function provider_apply($tpl, $key, $mac, $vodKey = '')
    содержит {vodkey}. */
 function provider_needs_vod_key($tpl)
 {
-    return preg_match('/\{(?:vodkey|VODKEY)\}/', (string)$tpl) === 1;
+    return preg_match('/\{(?:vodkey|VODKEY|vodkeyraw|VODKEYRAW)\}/', (string)$tpl) === 1;
 }
 
 /* ---------------- сессия и авторизация ---------------- */

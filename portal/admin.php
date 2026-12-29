@@ -868,7 +868,7 @@ details > summary::-webkit-details-marker { display: none; }
                 <input type="hidden" name="action" value="save_settings">
                 <input type="hidden" name="providers_form" value="1">
                 <h3 style="font-size:16px;margin-bottom:6px;">Провайдеры на странице клиента</h3>
-                <div class="hintline">Клиент выбирает провайдера и вводит свой ключ. В шаблонах <code>{key}</code> заменяется ключом, <code>{mac}</code> — MAC без двоеточий. Если у видеотеки отдельный ключ, пишите в её шаблоне <code>{vodkey}</code>. Пустой ТВ-шаблон — провайдер не предлагается к подключению. EPG Sharavoz всегда берётся отсюда отдельно и не смешивается с общим EPG.</div>
+                <div class="hintline">Клиент выбирает провайдера и вводит свой ключ. В шаблонах <code>{key}</code> заменяется URL-кодированным ключом, <code>{mac}</code> — MAC без двоеточий. Если у видеотеки отдельный ключ, пишите <code>{vodkey}</code>. Для провайдеров, выдающих целые ссылки (Edem/iLookTV), используются <code>{keyraw}</code> и <code>{vodkeyraw}</code> без кодирования. Пустой ТВ-шаблон — провайдер не предлагается к подключению. EPG Sharavoz всегда берётся отсюда отдельно и не смешивается с общим EPG.</div>
                 <?php foreach ($providers as $pid => $prow): ?>
                     <div style="margin-top:22px;padding-top:16px;border-top:1px solid #33363a;">
                         <input type="hidden" name="prov_id[]" value="<?= e($pid) ?>">
