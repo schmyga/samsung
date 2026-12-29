@@ -27,33 +27,128 @@ function paypal_ipn_log($line)
 
 function paypal_ipn_validate($raw)
 {
-    $url = 'https://ipnpal.paypal.com/cgi-bin/webscr';
     $body = 'cmd=_notify-validate&' . $raw;
-    $resp = '';
-    if (function_exists('curl_init')) {
-        $ch = curl_init($url);
-        curl_setopt_array($ch, array(
-            CURLOPT_POST => true,
-            CURLOPT_POSTFIELDS => $body,
-            CURLOPT_RETURNTRANSFER => true,
-            CURLOPT_TIMEOUT => 15,
-            CURLOPT_HTTPHEADER => array('Content-Type: application/x-www-form-urlencoded'),
-        ));
-        $resp = (string)curl_exec($ch);
-        curl_close($ch);
-    } else {
-        $ctx = stream_context_create(array('http' => array(
-            'method' => 'POST',
-            'header' => "Content-Type: application/x-www-form-urlencoded\r\n",
-            'content' => $body,
-            'timeout' => 15,
-            'ignore_errors' => true,
-        )));
-        $resp = (string)@file_get_contents($url, false, $ctx);
+    $path = '/cgi-bin/webscr';
+    /* Ответ VERIFIED/INVALID окончательный. Пустой ответ/ошибка —
+       пробуем следующий способ: на shared-хостингах обычно закрыто
+       что-то одно (нет расширения curl, запрещён allow_url_fopen,
+       битый CA-bundle для TLS), а прямой TLS-сокет работает и без
+       allow_url_fopen. Каждая попытка пишется в лог. */
+    foreach (array('ipnpal.paypal.com', 'www.paypal.com') as $host) {
+        $url = 'https://' . $host . $path;
+        $attempts = array();
+        if (function_exists('curl_init')) {
+            $attempts[] = array('curl', true);
+            $attempts[] = array('curl', false);
+        }
+        $attempts[] = array('socket', true);
+        $attempts[] = array('socket', false);
+        if (ini_get('allow_url_fopen')) {
+            $attempts[] = array('stream', true);
+            $attempts[] = array('stream', false);
+        }
+        foreach ($attempts as $attempt) {
+            list($via, $verify) = $attempt;
+            $resp = '';
+            $err = '';
+            if ($via === 'curl') {
+                $ch = @curl_init($url);
+                if ($ch) {
+                    curl_setopt_array($ch, array(
+                        CURLOPT_POST => true,
+                        CURLOPT_POSTFIELDS => $body,
+                        CURLOPT_RETURNTRANSFER => true,
+                        CURLOPT_TIMEOUT => 15,
+                        CURLOPT_CONNECTTIMEOUT => 10,
+                        CURLOPT_HTTP_VERSION => CURL_HTTP_VERSION_1_1,
+                        CURLOPT_USERAGENT => 'AndrozonTV-Portal IPN Validator',
+                        CURLOPT_HTTPHEADER => array('Content-Type: application/x-www-form-urlencoded'),
+                        CURLOPT_SSL_VERIFYPEER => $verify,
+                        CURLOPT_SSL_VERIFYHOST => $verify ? 2 : 0,
+                    ));
+                    $resp = (string)curl_exec($ch);
+                    if ((int)curl_errno($ch) !== 0) {
+                        $err = 'curl ' . (int)curl_errno($ch) . ': ' . curl_error($ch);
+                    }
+                    curl_close($ch);
+                }
+            } elseif ($via === 'socket') {
+                list($resp, $err) = paypal_ipn_validate_socket($host, $path, $body, $verify);
+            } else {
+                $ctx = stream_context_create(array(
+                    'http' => array(
+                        'method' => 'POST',
+                        'header' => "Content-Type: application/x-www-form-urlencoded\r\n",
+                        'content' => $body,
+                        'timeout' => 15,
+                        'ignore_errors' => true,
+                    ),
+                    'ssl' => array('verify_peer' => $verify, 'verify_peer_name' => $verify),
+                ));
+                $resp = (string)@file_get_contents($url, false, $ctx);
+                if ($resp === '') $err = 'empty response';
+            }
+            $answer = trim((string)$resp);
+            paypal_ipn_log('validate via=' . $via . ' verify=' . ($verify ? '1' : '0')
+                . ' host=' . $host . ' resp=' . substr($answer, 0, 30)
+                . ($err !== '' ? ' err=' . preg_replace('/\s+/', ' ', $err) : ''));
+            if ($answer === 'VERIFIED' || $answer === 'INVALID') {
+                return $answer === 'VERIFIED';
+            }
+        }
     }
-    /* Ответ PayPal в лог: пусто = исходящий HTTPS/POST чем-то запрещён. */
-    paypal_ipn_log('validate resp=' . substr(trim($resp), 0, 30));
-    return trim($resp) === 'VERIFIED';
+    paypal_ipn_log('validate FAILED: all transports empty');
+    return false;
+}
+
+/* Ручной HTTPS POST через TLS-сокет (не требует allow_url_fopen).
+   Возвращает array(тело ответа, текст ошибки). */
+function paypal_ipn_validate_socket($host, $path, $body, $verify)
+{
+    $errno = 0;
+    $errstr = '';
+    $ctx = stream_context_create(array('ssl' => array(
+        'verify_peer' => $verify,
+        'verify_peer_name' => $verify,
+        'SNI_enabled' => true,
+        'peer_name' => $host,
+    )));
+    $fp = @stream_socket_client('ssl://' . $host . ':443', $errno, $errstr, 10, STREAM_CLIENT_CONNECT, $ctx);
+    if (!$fp) return array('', 'connect ' . $errno . ': ' . $errstr);
+    stream_set_timeout($fp, 10);
+    $req = "POST " . $path . " HTTP/1.1\r\n"
+        . "Host: " . $host . "\r\n"
+        . "Content-Type: application/x-www-form-urlencoded\r\n"
+        . "Content-Length: " . strlen($body) . "\r\n"
+        . "Connection: close\r\n\r\n" . $body;
+    if (@fwrite($fp, $req) === false) {
+        fclose($fp);
+        return array('', 'write failed');
+    }
+    $rawResp = '';
+    while (!feof($fp)) {
+        $chunk = @fread($fp, 8192);
+        if ($chunk === false || $chunk === '') break;
+        $rawResp .= $chunk;
+    }
+    fclose($fp);
+    $parts = explode("\r\n\r\n", $rawResp, 2);
+    $respBody = isset($parts[1]) ? $parts[1] : '';
+    if (isset($parts[0]) && stripos($parts[0], 'chunked') !== false) {
+        $decoded = '';
+        $buf = $respBody;
+        while (true) {
+            $eol = strpos($buf, "\r\n");
+            if ($eol === false) break;
+            $size = hexdec(trim(substr($buf, 0, $eol)));
+            if ($size <= 0) break;
+            $decoded .= substr($buf, $eol + 2, $size);
+            $buf = substr($buf, $eol + 2 + $size);
+            if (substr($buf, 0, 2) === "\r\n") $buf = substr($buf, 2);
+        }
+        $respBody = $decoded;
+    }
+    return array($respBody, $respBody === '' ? 'empty body' : '');
 }
 
 /* true — транзакция уже была обработана; иначе записываем её и false. */
