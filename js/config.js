@@ -1,7 +1,7 @@
 /* Настройки сборки AndrozonTV. Портал и контакты можно поменять здесь и пересобрать .wgt. */
 window.ANDROZON = {
     name: 'AndrozonTV',
-    version: '1.5.74',
+    version: '1.5.75',
     portal: 'https://iptv.androzon.de',
     epgApi: 'https://epg.androzon.de',
     support: {
