@@ -22,6 +22,16 @@ function cfg()
             'latest_version' => '1.5.23',
             'update_url' => '',
             'update_notes' => '',
+            /* Оплата через личный PayPal: ссылка PayPal.Me с минимальной
+               суммой. Реальная настройка хранится в data/settings.json
+               и задаётся в админке; Rechnung клиенту не отправляется. */
+            'paypal_mode' => 'manual',
+            'paypal_email' => 'xseryjx2020@outlook.de',
+            'paypal_me' => 'SerVik777',
+            /* Сумма — МИНИМУМ за пожизненную активацию: платёж меньше
+               этой суммы устройство не активирует. Больше — можно. */
+            'paypal_amount' => '5.00',
+            'paypal_currency' => 'EUR',
         );
     }
     return $c;
@@ -256,7 +266,7 @@ function activation_requests_file() { return data_dir() . '/activation_requests.
 function activation_request_public_sig($id) { return substr(hash_hmac('sha256', 'public|' . $id, portal_secret()), 0, 32); }
 function activation_request_action_sig($id, $action) { return substr(hash_hmac('sha256', $action . '|' . $id, portal_secret()), 0, 12); }
 
-function activation_request_create($mac)
+function activation_request_create($mac, $extra = array())
 {
     $file = activation_requests_file();
     $fp = @fopen($file, 'c+');
@@ -265,9 +275,25 @@ function activation_request_create($mac)
     $rows = activation_codes_read_locked($fp);
     $now = time();
     foreach ($rows as &$old) {
+        $oldStatus = is_array($old) ? (string)($old['status'] ?? '') : '';
         if (is_array($old) && (string)($old['mac'] ?? '') === (string)$mac &&
-            (string)($old['status'] ?? '') === 'pending' && $now - (int)($old['created_at'] ?? 0) < 86400) {
-            activation_codes_write_locked($fp, $rows);
+            ($oldStatus === 'pending' || $oldStatus === 'claimed') && $now - (int)($old['created_at'] ?? 0) < 86400) {
+            if (is_array($extra) && $extra && $oldStatus === 'pending') {
+                foreach ($extra as $k => $v) {
+                    /* Платёжная заявка может заменить старую бесплатную заявку
+                       того же MAC: kind/сумму обновляем, остальные поля
+                       только дополняем, если их ещё нет. Необязательный
+                       email-подсказку пустым значением не затираем. */
+                    if ($k === 'email') {
+                        if (is_string($v) && filter_var($v, FILTER_VALIDATE_EMAIL)) $old[$k] = $v;
+                    } elseif (in_array($k, array('kind', 'amount', 'currency'), true)) {
+                        $old[$k] = $v;
+                    } elseif (!isset($old[$k]) || $old[$k] === '' || $old[$k] === 0) {
+                        $old[$k] = $v;
+                    }
+                }
+                activation_codes_write_locked($fp, $rows);
+            }
             $row = $old;
             unset($old);
             @flock($fp, LOCK_UN); fclose($fp);
@@ -277,12 +303,47 @@ function activation_request_create($mac)
     unset($old);
     $id = bin2hex(random_bytes(8));
     $row = array('id' => $id, 'mac' => (string)$mac,
-        'created_at' => $now, 'status' => 'pending', 'decided_at' => 0);
+        'created_at' => $now, 'status' => 'pending', 'decided_at' => 0,
+        'kind' => 'telegram');
+    if (is_array($extra) && $extra) {
+        foreach ($extra as $k => $v) {
+            if ($k === 'id' || $k === 'mac' || $k === 'created_at' || $k === 'status' || $k === 'decided_at') continue;
+            /* Email клиента необязателен и служит только подсказкой для
+               сверки платежа; невалидное значение просто отбрасываем. */
+            if ($k === 'email') {
+                $v = is_string($v) && filter_var($v, FILTER_VALIDATE_EMAIL) ? $v : '';
+            }
+            $row[$k] = $v;
+        }
+    }
     $rows[] = $row;
     if (count($rows) > 500) $rows = array_slice($rows, -500);
     $ok = activation_codes_write_locked($fp, $rows);
     @flock($fp, LOCK_UN); fclose($fp);
     return $ok ? $row : null;
+}
+
+/* Обновление одной заявки (например, IPN-обработчик записывает на неё
+   фактически поступивший платёж). */
+function activation_request_save($row)
+{
+    $id = (string)($row['id'] ?? '');
+    if ($id === '') return false;
+    $file = activation_requests_file();
+    $fp = @fopen($file, 'c+');
+    if (!$fp) return false;
+    @flock($fp, LOCK_EX);
+    $rows = activation_codes_read_locked($fp);
+    $ok = false;
+    foreach ($rows as &$old) {
+        if (!is_array($old) || (string)($old['id'] ?? '') !== $id) continue;
+        $old = $row;
+        $ok = activation_codes_write_locked($fp, $rows);
+        break;
+    }
+    unset($old);
+    @flock($fp, LOCK_UN); fclose($fp);
+    return $ok;
 }
 
 function activation_request_get($id)
@@ -299,14 +360,68 @@ function activation_request_notify($row)
     $chat = trim((string)($c['chat_id'] ?? ''));
     if ($chat === '') return false;
     $id = (string)$row['id'];
-    $text = "Новый запрос активации\n\nMAC/ID: " . (string)$row['mac'] .
-        "\nВремя: " . date('d.m.Y H:i:s', (int)$row['created_at']) . "\n\nСтатус: ⏳ ОЖИДАЕТ";
+    if (($row['kind'] ?? '') === 'payment') {
+        $amount = number_format((float)($row['amount'] ?? 0), 2, ',', '.');
+        $payerHint = trim((string)($row['email'] ?? ''));
+        $text = "Новая заявка на оплату\n\nMAC/ID: " . (string)$row['mac'] .
+            "\nPayPal email (подсказка): " . ($payerHint !== '' ? $payerHint : '—') .
+            "\nМинимум: " . $amount . " " . (string)($row['currency'] ?? 'EUR') .
+            "\nВремя: " . date('d.m.Y H:i:s', (int)$row['created_at']) .
+            "\n\nСтатус: ⏳ ОЖИДАЕТ ОПЛАТЫ";
+    } else {
+        $text = "Новый запрос активации\n\nMAC/ID: " . (string)$row['mac'] .
+            "\nВремя: " . date('d.m.Y H:i:s', (int)$row['created_at']) . "\n\nСтатус: ⏳ ОЖИДАЕТ";
+    }
     $keys = array('inline_keyboard' => array(array(
         array('text' => '✅ Активировать', 'callback_data' => 'ar:approve:' . $id . ':' . activation_request_action_sig($id, 'approve')),
         array('text' => '❌ Отклонить', 'callback_data' => 'ar:reject:' . $id . ':' . activation_request_action_sig($id, 'reject')),
     )));
     return telegram_call('sendMessage', array('chat_id' => $chat, 'text' => $text,
         'reply_markup' => json_encode($keys, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES))) !== false;
+}
+
+/* Уведомление владельцу о фактически поступившем платеже (приходит из
+   paypal_ipn.php после проверки IPN у PayPal): сколько зачислено, от
+   кого и к какому MAC привязано. $info: amount, currency, payer_email,
+   txn_id, mac, request_id, minimum, state (activated|below_minimum|
+   currency|receiver|no_request|already|refund). Кнопки одобрения нужны
+   только для ручного разбора случая «ниже минимума». */
+function paypal_ipn_notify($info)
+{
+    $c = telegram_config();
+    $chat = trim((string)($c['chat_id'] ?? ''));
+    if ($chat === '') return false;
+    $currency = (string)($info['currency'] ?? 'EUR');
+    $amount = number_format((float)($info['amount'] ?? 0), 2, ',', '.');
+    $stateText = array(
+        'activated' => '✅ Активировано автоматически',
+        'below_minimum' => '⚠️ НИЖЕ МИНИМУМА — устройство НЕ активировано',
+        'currency' => '⚠️ ВАЛЮТА НЕ СОВПАДАЕТ — устройство НЕ активировано',
+        'receiver' => '⚠️ ПОЛУЧАТЕЛЬ НЕ СОВПАДАЕТ С НАСТРОЙКАМИ — не активировано',
+        'no_request' => 'ℹ️ Заявка/MAC не определены (платёж без кода заявки)',
+        'already' => 'ℹ️ Устройство уже было активировано',
+        'closed' => 'ℹ️ Заявка уже закрыта раньше — проверьте вручную в PayPal/панели',
+        'error' => '⚠️ Ошибка активации по IPN — активируйте вручную в панели',
+        'refund' => '↩️ Возврат/отмена платежа — проверьте вручную в PayPal',
+    );
+    $state = (string)($info['state'] ?? '');
+    $text = "💶 Зачислено: " . $amount . " " . $currency .
+        "\nОт: " . (trim((string)($info['payer_email'] ?? '')) !== '' ? (string)$info['payer_email'] : '—') .
+        "\nMAC/ID: " . (trim((string)($info['mac'] ?? '')) !== '' ? (string)$info['mac'] : '—') .
+        "\nTxn ID: " . (string)($info['txn_id'] ?? '') .
+        "\nДата: " . date('d.m.Y H:i:s') .
+        (isset($info['minimum']) ? "\nМинимум: " . number_format((float)$info['minimum'], 2, ',', '.') . " " . $currency : '') .
+        "\n\n" . ($stateText[$state] ?? $state);
+    $params = array('chat_id' => $chat, 'text' => $text);
+    $requestId = trim((string)($info['request_id'] ?? ''));
+    if ($state === 'below_minimum' && preg_match('/^[a-f0-9]{16}$/', $requestId)) {
+        $keys = array('inline_keyboard' => array(array(
+            array('text' => '✅ Активировать', 'callback_data' => 'ar:approve:' . $requestId . ':' . activation_request_action_sig($requestId, 'approve')),
+            array('text' => '❌ Отклонить', 'callback_data' => 'ar:reject:' . $requestId . ':' . activation_request_action_sig($requestId, 'reject')),
+        )));
+        $params['reply_markup'] = json_encode($keys, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+    }
+    return telegram_call('sendMessage', $params) !== false;
 }
 
 function activation_request_decide($id, $action)
@@ -317,30 +432,178 @@ function activation_request_decide($id, $action)
     @flock($fp, LOCK_EX);
     $rows = activation_codes_read_locked($fp);
     $result = 'done';
+    $decidedRow = null;
     foreach ($rows as &$row) {
         if (!is_array($row) || (string)($row['id'] ?? '') !== (string)$id) continue;
-        if ((string)($row['status'] ?? '') !== 'pending') { $result = (string)$row['status']; break; }
+        $status = (string)($row['status'] ?? '');
+        /* «claimed» — платёж по IPN записан, но сумма ниже минимума
+           (или валюта не та): такое решение ещё можно отклонить кнопкой
+           в Telegram, одобрить же нельзя — см. проверку ниже. */
+        if ($status !== 'pending' && $status !== 'claimed') { $result = $status; break; }
+        if ($action === 'approve' && (($row['kind'] ?? '') === 'payment')) {
+            /* Платёжную заявку можно активировать только после того, как
+               paypal_ipn.php подтвердил поступивший платёж (статус
+               claimed проставляет именно IPN-обработчик — клиент сам
+               ничего не подтверждает), и только если фактическая сумма
+               не ниже минимальной из заявки и в той же валюте
+               (например, 0,01 EUR устройство не активирует, даже если
+               нажать кнопку). */
+            $minimumCents = (int)round(((float)($row['amount'] ?? 0)) * 100);
+            $claimedCents = (int)round(((float)($row['claimed_amount'] ?? 0)) * 100);
+            $rowCurrency = strtoupper(trim((string)($row['currency'] ?? '')));
+            $paidCurrency = strtoupper(trim((string)($row['claimed_currency'] ?? '')));
+            $currencyOk = $paidCurrency === '' || $rowCurrency === '' || $paidCurrency === $rowCurrency;
+            if ($status !== 'claimed' || !$currencyOk || $claimedCents < $minimumCents || $minimumCents <= 0) {
+                $result = 'unpaid';
+                break;
+            }
+        }
         if ($action === 'approve') {
             $dev = device_find((string)$row['mac']);
             if (!$dev) { $result = 'error'; break; }
+            $now = time();
             $dev['activated'] = true;
-            $dev['activated_at'] = time();
+            $dev['activated_at'] = $now;
             $dev['activation_requested'] = 0;
-            $dev['activation_method'] = 'telegram';
+            $dev['activation_method'] = (($row['kind'] ?? '') === 'payment') ? 'paypal' : 'telegram';
+            if (($row['kind'] ?? '') === 'payment' && trim((string)($row['email'] ?? '')) !== '') {
+                /* Поле billing_email сохранено для совместимости со старыми
+                   карточками устройств: это необязательная подсказка —
+                   email, с которого клиент обещал платить. Rechnung
+                   клиенту не отправляется: платёж он видит в своём PayPal. */
+                $dev['billing_email'] = (string)$row['email'];
+            }
             if (!device_put($dev)) { $result = 'error'; break; }
             $row['status'] = 'approved';
+            $row['decided_at'] = $now;
             $result = 'approved';
         } else {
             $row['status'] = 'rejected';
             $result = 'rejected';
+            $row['decided_at'] = time();
         }
-        $row['decided_at'] = time();
+        $decidedRow = $row;
         activation_codes_write_locked($fp, $rows);
         break;
     }
     unset($row);
     @flock($fp, LOCK_UN); fclose($fp);
+
     return $result;
+}
+
+/* ---------------- оплата личным PayPal (IPN) ----------------
+ *
+ * Личный аккаунт не даёт REST-webhook'ов, но Payments Standard кнопка
+ * (_xclick) умеет notify_url: paypal_ipn.php получает IPN от PayPal,
+ * перепроверяет его POST'ом cmd=_notify-validate и только после
+ * VERIFIED смотрит payment_status/receiver/сумму/валюту. В кнопку
+ * кладётся custom=<id заявки> — PayPal возвращает его в IPN, так
+ * платёж сам привязывается к MAC без кнопки «Я оплатил» у клиента.
+ * Браузер после оплаты возвращается на страницу активации (return).
+ * Сумма в кнопке — МИНИМУМ; клиент может заплатить больше, меньше —
+ * оплату IPN-обработчик зафиксирует, но устройство не активирует.
+ * Если email/базовый URL недоступны — запасной вариант: ссылка
+ * PayPal.Me без IPN и возврата (тогда активацию делает администратор
+ * вручную в панели). Rechnung клиенту не отправляется. Настройки —
+ * в админ-панели (data/settings.json). */
+
+function payment_settings()
+{
+    $keys = array('paypal_mode', 'paypal_email', 'paypal_me', 'paypal_amount',
+        'paypal_currency');
+    $out = array();
+    $defaults = cfg();
+    $saved = settings_load();
+    foreach ($keys as $k) {
+        $out[$k] = isset($saved[$k]) ? $saved[$k] : ($defaults[$k] ?? '');
+    }
+    return $out;
+}
+
+function payment_currency($value = '')
+{
+    $c = strtoupper(trim((string)$value));
+    if ($c === '') {
+        $s = payment_settings();
+        $c = strtoupper(trim((string)($s['paypal_currency'] ?? 'EUR')));
+    }
+    return in_array($c, array('EUR', 'USD'), true) ? $c : 'EUR';
+}
+
+/* Публичный базовый URL портала (для notify_url/return кнопки PayPal).
+   Пусто, если запрос пришёл без Host (например, CLI). */
+function portal_base_url()
+{
+    $host = trim((string)($_SERVER['HTTP_HOST'] ?? ''));
+    if ($host === '') return '';
+    $https = (!empty($_SERVER['HTTPS']) && strtolower((string)$_SERVER['HTTPS']) !== 'off')
+        || strtolower((string)($_SERVER['HTTP_X_FORWARDED_PROTO'] ?? '')) === 'https';
+    $script = str_replace('\\', '/', (string)($_SERVER['SCRIPT_NAME'] ?? '/index.php'));
+    $dir = rtrim(dirname($script), '/');
+    if ($dir === '.' || $dir === '/') $dir = '';
+    return ($https ? 'https' : 'http') . '://' . $host . $dir;
+}
+
+function paypal_payment_url($row = null)
+{
+    $s = payment_settings();
+    $amount = is_array($row) && isset($row['amount']) ? (float)$row['amount'] : (float)($s['paypal_amount'] ?? 5);
+    if ($amount <= 0) $amount = 5.0;
+    $amount = number_format($amount, 2, '.', '');
+    $currency = payment_currency(is_array($row) ? (string)($row['currency'] ?? '') : '');
+    $email = trim((string)($s['paypal_email'] ?? ''));
+    $base = portal_base_url();
+
+    /* Основной путь: кнопка Payments Standard с IPN и возвратом на
+       страницу активации. custom=<id платёжной заявки> вернётся в IPN
+       и привяжет платёж к MAC; req+sig в return URL — чтобы страница
+       после возврата сразу показала эту заявку и её живой статус. */
+    if ($email !== '' && filter_var($email, FILTER_VALIDATE_EMAIL) && $base !== '') {
+        $q = array(
+            'cmd' => '_xclick',
+            'business' => $email,
+            'amount' => $amount,
+            'currency_code' => $currency,
+            'item_name' => 'AndrozonTV Aktivierung / Projektunterstützung',
+            'no_shipping' => '1',
+            'notify_url' => $base . '/paypal_ipn.php',
+        );
+        if (is_array($row) && trim((string)($row['id'] ?? '')) !== '') {
+            $requestId = (string)$row['id'];
+            $q['custom'] = $requestId;
+            $lang = (string)($_GET['lang'] ?? $_POST['lang'] ?? 'en');
+            if (!in_array($lang, array('en', 'de', 'ru'), true)) $lang = 'en';
+            $landing = $base . '/index.php?lang=' . $lang
+                . '&req=' . $requestId . '&sig=' . activation_request_public_sig($requestId);
+            $q['return'] = $landing;
+            $q['cancel_return'] = $landing;
+            $q['cbt'] = 'AndrozonTV';
+        }
+        return 'https://www.paypal.com/cgi-bin/webscr?' . http_build_query($q);
+    }
+
+    /* Запасной путь: ссылка PayPal.Me (без IPN/возврата). */
+    $me = trim((string)($s['paypal_me'] ?? ''));
+    if ($me !== '' && preg_match('~paypal\.me/([^/\s?]+)~i', $me, $m)) $me = $m[1];
+    $me = trim($me, '/');
+    if ($me !== '' && preg_match('/^[A-Za-z0-9]+$/', $me)) {
+        return 'https://www.paypal.me/' . $me . '/' . $amount . $currency;
+    }
+
+    if ($email !== '' && filter_var($email, FILTER_VALIDATE_EMAIL)) {
+        $q = array(
+            'cmd' => '_xclick',
+            'business' => $email,
+            'amount' => $amount,
+            'currency_code' => $currency,
+            'item_name' => 'AndrozonTV Aktivierung / Projektunterstützung',
+            'no_shipping' => '1',
+        );
+        if (is_array($row) && trim((string)($row['id'] ?? '')) !== '') $q['custom'] = (string)$row['id'];
+        return 'https://www.paypal.com/cgi-bin/webscr?' . http_build_query($q);
+    }
+    return '';
 }
 
 function telegram_setup_webhook($baseUrl)

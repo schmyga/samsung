@@ -68,11 +68,19 @@ $TXT = array(
         'clear_confirm' => 'Delete all playlists for this MAC?',
         'clear_ok' => 'All playlists have been deleted. The license is preserved. The TV clears within 20 seconds.',
         'clear_notfound' => 'MAC not found. Check the address.',
-        'act_title' => 'Activation',
-        'act_hint' => 'Enter the MAC/ID. The administrator will receive the activation request.',
-        'act_btn' => 'Request activation',
+        'act_title' => 'Activation / Support the project',
+        'act_hint' => 'Enter the MAC/ID from the TV screen. The first 7 days are free; then the TV stays locked until activation. Recommended support: {amount} via PayPal — more is welcome and goes into the project. You can also pay during the trial period. No invoice is sent — you will see the payment in your PayPal account.',
+        'act_btn' => 'Continue to PayPal',
+        'act_email' => 'PayPal e-mail (optional)',
+        'act_email_hint' => 'Optional — only helps us match your PayPal payment to this MAC. No invoice is sent.',
+        'err_pay_setup' => 'Payment is not configured yet. Please contact support: xseryjx2020@outlook.de',
+        'pay_button' => 'Pay with PayPal',
+        'pay_min_hint' => 'Recommended minimum: {amount} — you can also give more. Thank you for supporting the project!',
+        'pay_hint' => 'After paying, PayPal returns you to this page automatically. As soon as PayPal confirms the payment, this TV is activated — usually within a minute.',
+        'pay_claim_wait' => 'Payment received — confirming it with PayPal. Activation follows automatically, usually within a minute.',
         'act_ok' => 'Your request has been accepted and will be processed shortly. Questions: xseryjx2020@outlook.de',
         'act_wait' => 'Waiting for the administrator’s decision…',
+        'act_claimed' => 'Payment received — confirming with PayPal…',
         'act_approved' => 'Done! This TV is activated permanently.',
         'act_rejected' => 'The activation request was rejected.',
         'act_already' => 'This device is already activated.',
@@ -132,11 +140,19 @@ $TXT = array(
         'clear_confirm' => 'Alle Playlists für diese MAC löschen?',
         'clear_ok' => 'Alle Playlists wurden gelöscht. Die Lizenz bleibt erhalten. Der Fernseher wird innerhalb von 20 Sekunden geleert.',
         'clear_notfound' => 'MAC nicht gefunden. Prüfen Sie die Adresse.',
-        'act_title' => 'Aktivierung',
-        'act_hint' => 'Geben Sie die MAC/ID ein. Der Administrator erhält die Aktivierungsanfrage.',
-        'act_btn' => 'Aktivierung anfragen',
+        'act_title' => 'Aktivierung / Projekt unterstützen',
+        'act_hint' => 'Geben Sie die MAC/ID vom Fernsehbildschirm ein. Die ersten 7 Tage sind kostenlos; danach bleibt der Fernseher bis zur Aktivierung gesperrt. Empfohlene Unterstützung: {amount} per PayPal — mehr ist willkommen und fließt in das Projekt. Auch während der Testphase möglich. Es wird keine Rechnung gesendet — die Zahlung sehen Sie in Ihrem PayPal-Konto.',
+        'act_btn' => 'Weiter zu PayPal',
+        'act_email' => 'PayPal-E-Mail (optional)',
+        'act_email_hint' => 'Optional — hilft nur, Ihre PayPal-Zahlung dieser MAC zuzuordnen. Es wird keine Rechnung gesendet.',
+        'err_pay_setup' => 'Die Zahlung ist noch nicht eingerichtet. Bitte wenden Sie sich an den Support: xseryjx2020@outlook.de',
+        'pay_button' => 'Per PayPal zahlen',
+        'pay_min_hint' => 'Empfohlenes Minimum: {amount} — mehr ist ebenfalls willkommen. Vielen Dank für Ihre Unterstützung!',
+        'pay_hint' => 'Nach der Zahlung kehren Sie automatisch zu dieser Seite zurück. Sobald PayPal die Zahlung bestätigt, wird dieser Fernseher aktiviert — meist innerhalb einer Minute.',
+        'pay_claim_wait' => 'Zahlung erhalten — wir bestätigen sie bei PayPal. Die Aktivierung erfolgt automatisch, meist innerhalb einer Minute.',
         'act_ok' => 'Ihre Anfrage wurde angenommen und wird in Kürze bearbeitet. Fragen: xseryjx2020@outlook.de',
         'act_wait' => 'Warten auf die Entscheidung des Administrators…',
+        'act_claimed' => 'Zahlung erhalten — Bestätigung bei PayPal läuft…',
         'act_approved' => 'Fertig! Dieser Fernseher ist dauerhaft aktiviert.',
         'act_rejected' => 'Die Aktivierungsanfrage wurde abgelehnt.',
         'act_already' => 'Dieses Gerät ist bereits aktiviert.',
@@ -196,11 +212,19 @@ $TXT = array(
         'clear_confirm' => 'Удалить все плейлисты у этого MAC?',
         'clear_ok' => 'Все плейлисты удалены. Лицензия сохранена. Телевизор очистится в течение 20 секунд.',
         'clear_notfound' => 'MAC не найден. Проверьте адрес.',
-        'act_title' => 'Активация',
-        'act_hint' => 'Введите MAC/ID. Администратор получит запрос на активацию.',
-        'act_btn' => 'Запросить активацию',
+        'act_title' => 'Активация / Поддержка проекта',
+        'act_hint' => 'Введите MAC/ID с экрана телевизора. Первые 7 дней — бесплатно; затем ТВ заблокирован до активации. Рекомендуемая поддержка: {amount} через PayPal — можно и больше, деньги идут на развитие проекта. Оплатить можно и в течение пробного периода. Счёт не отправляется — платёж вы увидите в своём PayPal.',
+        'act_btn' => 'Продолжить к PayPal',
+        'act_email' => 'Email PayPal (необязательно)',
+        'act_email_hint' => 'Необязательно — только поможет сопоставить ваш платёж в PayPal с этим MAC. Счёт не отправляется.',
+        'err_pay_setup' => 'Оплата ещё не настроена. Напишите в поддержку: xseryjx2020@outlook.de',
+        'pay_button' => 'Оплатить через PayPal',
+        'pay_min_hint' => 'Рекомендуемый минимум: {amount} — можно заплатить и больше. Спасибо за поддержку проекта!',
+        'pay_hint' => 'После оплаты PayPal автоматически вернёт вас на эту страницу. Как только PayPal подтвердит платёж, телевизор активируется — обычно в течение минуты.',
+        'pay_claim_wait' => 'Платёж получен — подтверждаем его в PayPal. Активация произойдёт автоматически, обычно в течение минуты.',
         'act_ok' => 'Ваша заявка принята и будет обработана в ближайшее время. Если есть вопросы: xseryjx2020@outlook.de',
         'act_wait' => 'Ожидаем решение администратора…',
+        'act_claimed' => 'Платёж получен — подтверждаем в PayPal…',
         'act_approved' => 'Готово! Этот телевизор активирован навсегда.',
         'act_rejected' => 'Запрос на активацию отклонён.',
         'act_already' => 'Это устройство уже активировано.',
@@ -235,13 +259,43 @@ $vodIn = '';
 $listIn = array('');
 $clearMac = '';
 $actMac = '';
+$actEmail = '';
 $activationRequest = null;
+$payCfg = payment_settings();
+$payAmount = (float)($payCfg['paypal_amount'] ?? 5);
+if ($payAmount <= 0) $payAmount = 5.0;
+$payCurrency = payment_currency((string)($payCfg['paypal_currency'] ?? 'EUR'));
+/* Тексты вкладки активации содержат {amount} — подставляем настроенный
+   минимум в локальном формате (EN: 5.00 EUR, DE/RU: 5,00 EUR). */
+$payAmountText = number_format($payAmount, 2, $lang === 'en' ? '.' : ',', $lang === 'en' ? ',' : '.')
+    . ' ' . $payCurrency;
+foreach (array('act_hint', 'pay_min_hint') as $k) {
+    if (isset($T[$k])) $T[$k] = str_replace('{amount}', $payAmountText, $T[$k]);
+}
 
 $isUrl = function ($u) {
     return (bool)preg_match('~^https?://[^\s]+$~i', $u);
 };
 
-$activeTab = 'save';
+/* Возврат браузера из PayPal (return URL платёжной кнопки):
+   req+sig уже лежат в URL — показываем заявку и её живой статус
+   (обновление по polling'у activation.php) вместо пустой формы. */
+$fromPaypalReturn = false;
+if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'GET' && !empty($_GET['req'])) {
+    $getId = preg_replace('/[^a-f0-9]/', '', strtolower((string)$_GET['req']));
+    $getSig = (string)($_GET['sig'] ?? '');
+    if (preg_match('/^[a-f0-9]{16}$/', $getId) && hash_equals(activation_request_public_sig($getId), $getSig)) {
+        $getRow = activation_request_get($getId);
+        if (is_array($getRow) && (string)($getRow['kind'] ?? '') === 'payment') {
+            $activationRequest = $getRow;
+            $fromPaypalReturn = true;
+            $actMac = (string)$getRow['mac'];
+            $actEmail = (string)($getRow['email'] ?? '');
+        }
+    }
+}
+
+$activeTab = $fromPaypalReturn ? 'activate' : 'save';
 if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
     $action = (string)($_POST['act'] ?? 'save');
     if (!in_array($action, array('save', 'clear', 'activate'), true)) $action = 'save';
@@ -263,6 +317,10 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
         $listIn = array_slice($listIn, 0, 5);
         if (!count($listIn)) $listIn[] = '';
         while (count($listIn) > 1 && end($listIn) === '') array_pop($listIn);
+    }
+    if ($action === 'activate') {
+        $actMac = clean_str($_POST['act_mac'] ?? '', 60);
+        $actEmail = clean_str($_POST['act_email'] ?? '', 120);
     }
 
     $honey = !empty($_POST['az_ref']);
@@ -321,19 +379,34 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
         }
     } elseif ($action === 'activate') {
         $actMac = clean_str($_POST['act_mac'] ?? '', 60);
+        $actEmail = clean_str($_POST['act_email'] ?? '', 120);
         if ($honey) {
             $actOk = true;
         } else {
             $mac = norm_mac($actMac);
             $dev = $mac !== '' ? device_find($mac) : null;
+            /* Email необязателен: это только подсказка, с какого адреса
+               PayPal придёт платёж. Невалидное значение не блокирует
+               оплату, а просто не сохраняется. */
+            if ($actEmail !== '' && !filter_var($actEmail, FILTER_VALIDATE_EMAIL)) {
+                $actEmail = '';
+            }
             if ($mac === '') {
                 $errAct = $T['err_mac'];
+            } elseif ($dev && !empty($dev['activated'])) {
+                /* Уже активировано: заявку и кнопку оплаты не показываем,
+                   даже если оплата сейчас не настроена. */
+                $actOk = true;
+                $actAlready = true;
+            } elseif (paypal_payment_url() === '') {
+                $errAct = $T['err_pay_setup'];
             } else {
                 /* Активация не зависит от наличия плейлистов: при первом
                    запросе создаём пустую карточку устройства. */
                 if (!$dev) {
                     $dev = array('mac' => $mac, 'name' => '', 'status' => 'active',
                         'activated' => false, 'activated_at' => 0, 'activation_requested' => time(),
+                        'billing_email' => $actEmail, /* необязательная подсказка PayPal-email */
                         'profile' => array('kind' => 'm3u', 'playlists' => array(), 'liveUrl' => ''),
                         'aliases' => array(), 'note' => '', 'first_seen' => time(), 'source' => 'activation');
                     if (!device_put($dev)) { $errAct = $T['err_save']; $dev = null; }
@@ -344,15 +417,20 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
                         $actAlready = true;
                     } else {
                         $dev['activation_requested'] = time();
+                        if ($actEmail !== '') $dev['billing_email'] = $actEmail;
                         device_put($dev);
-                        $activationRequest = activation_request_create((string)$dev['mac']);
+                        /* Только создаём платёжную заявку и показываем кнопку
+                           PayPal. Никаких действий от клиента после оплаты
+                           не нужно: PayPal сам пришлёт IPN в paypal_ipn.php,
+                           который при сумме не ниже минимума активирует
+                           устройство и уведомит администратора в Telegram. */
+                        $activationRequest = activation_request_create((string)$dev['mac'], array(
+                            'kind' => 'payment',
+                            'email' => $actEmail,
+                            'amount' => $payAmount,
+                            'currency' => $payCurrency,
+                        ));
                         if (!$activationRequest) $errAct = $T['err_save'];
-                        elseif (!activation_request_notify($activationRequest)) {
-                            $errAct = $T['err_save'];
-                            $activationRequest = null;
-                        } else {
-                            $actOk = true;
-                        }
                     }
                 }
             }
@@ -478,6 +556,7 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
                         'status' => $old ? (string)($old['status'] ?? 'active') : 'active',
                         'activated' => $old ? (bool)($old['activated'] ?? true) : false,
                         'activation_requested' => (int)($old['activation_requested'] ?? 0),
+                        'billing_email' => (string)($old['billing_email'] ?? ''),
                         'profile' => $profile,
                         'aliases' => isset($old['aliases']) && is_array($old['aliases']) ? $old['aliases'] : array(),
                         'note' => (string)($old['note'] ?? ''),
@@ -640,6 +719,18 @@ button[type=submit]:hover { background: linear-gradient(180deg, #ffffff 0%, #e3d
     font-weight: 500;
 }
 .panel-activate button[type=submit]:hover { background: rgba(216,213,205,.17); border-color: #aaa59b; color: #fff; }
+.paybox {
+    margin-top: 14px; padding: 16px; border-radius: 10px;
+    border: 1px solid #4a4e53; background: #20252a;
+}
+.paybox .lead { margin-bottom: 10px; }
+.paypal-btn {
+    display: flex; align-items: center; justify-content: center; min-height: 48px;
+    border-radius: 8px; background: #ffc439; color: #003087;
+    font-size: 16px; font-weight: 700; text-decoration: none;
+}
+.paypal-btn:hover { background: #ffdb7a; }
+.pay-meta { font-size: 13px; line-height: 20px; color: #cbc7bf; margin-bottom: 12px; word-break: break-all; }
 .hidden { display: none; }
 @media (max-width: 680px) {
     body { padding: 22px 12px 38px; }
@@ -801,12 +892,35 @@ button[type=submit]:hover { background: linear-gradient(180deg, #ffffff 0%, #e3d
     <?php if ($activationRequest):
         $requestId = (string)$activationRequest['id'];
         $requestSig = activation_request_public_sig($requestId);
+        $reqStatus = (string)($activationRequest['status'] ?? 'pending');
+        $reqIsPayment = (string)($activationRequest['kind'] ?? '') === 'payment';
+        $payUrl = $reqIsPayment ? paypal_payment_url($activationRequest) : '';
+        $payText = number_format((float)($activationRequest['amount'] ?? $payAmount), 2,
+            $lang === 'en' ? '.' : ',', $lang === 'en' ? ',' : '.');
     ?>
         <p class="hint" style="margin-top:0;">Support: <a href="mailto:xseryjx2020@outlook.de">xseryjx2020@outlook.de</a></p>
+        <?php if ($reqIsPayment && ($reqStatus === 'pending' || $reqStatus === 'claimed')): ?>
+        <div class="paybox">
+            <div class="pay-meta">
+                MAC/ID: <?= e((string)$activationRequest['mac']) ?><br>
+                <?php if (trim((string)($activationRequest['email'] ?? '')) !== ''): ?>
+                    <?= e($T['act_email']) ?>: <?= e((string)$activationRequest['email']) ?><br>
+                <?php endif; ?>
+                <?= e($T['pay_min_hint']) ?>
+            </div>
+            <?php if ($reqStatus === 'pending' && $payUrl !== '' && empty($fromPaypalReturn)): ?>
+                <a class="paypal-btn" href="<?= e($payUrl) ?>"><?= e($T['pay_button']) ?> — <?= e($payText) ?> <?= e((string)($activationRequest['currency'] ?? $payCurrency)) ?></a>
+                <p class="hint"><?= e($T['pay_hint']) ?></p>
+            <?php elseif ($reqStatus === 'pending' || $reqStatus === 'claimed'): ?>
+                <div class="msg ok" style="margin-top:0;"><?= e($T['pay_claim_wait']) ?></div>
+            <?php endif; ?>
+        </div>
+        <?php endif; ?>
         <div id="activation-result" class="msg" style="background:#20252a;border:1px solid #59636d;color:#eef1f4;"
              data-url="activation.php?id=<?= e($requestId) ?>&amp;sig=<?= e($requestSig) ?>"
-             data-wait="<?= e($T['act_wait']) ?>" data-approved="<?= e($T['act_approved']) ?>"
-             data-rejected="<?= e($T['act_rejected']) ?>"><?= e($T['act_wait']) ?></div>
+             data-wait="<?= e($T['act_wait']) ?>" data-claimed="<?= e($T['act_claimed']) ?>"
+             data-approved="<?= e($T['act_approved']) ?>"
+             data-rejected="<?= e($T['act_rejected']) ?>"><?= e($reqStatus === 'approved' ? $T['act_approved'] : ($reqStatus === 'rejected' ? $T['act_rejected'] : ($reqStatus === 'claimed' ? $T['act_claimed'] : $T['act_wait']))) ?></div>
     <?php endif; ?>
     <?php if ($errAct !== ''): ?>
         <div class="msg err"><?= e($errAct) ?></div>
@@ -819,6 +933,11 @@ button[type=submit]:hover { background: linear-gradient(180deg, #ffffff 0%, #e3d
         <label for="act_mac"><?= e($T['mac']) ?></label>
         <input id="act_mac" name="act_mac" type="text" value="<?= e($actMac) ?>" maxlength="60"
                placeholder="<?= e($T['placeholder_mac']) ?>">
+
+        <label for="act_email"><?= e($T['act_email']) ?></label>
+        <input id="act_email" name="act_email" type="email" value="<?= e($actEmail) ?>" maxlength="120"
+               placeholder="you@example.com">
+        <div class="hint"><?= e($T['act_email_hint']) ?></div>
 
         <label class="captcha" for="act_human">
             <input id="act_human" name="human" type="checkbox" value="1">
@@ -967,6 +1086,9 @@ button[type=submit]:hover { background: linear-gradient(180deg, #ffffff 0%, #e3d
                 } else if (res.status === 'rejected') {
                     activationResult.textContent = activationResult.getAttribute('data-rejected');
                     activationResult.className = 'msg err';
+                } else if (res.status === 'claimed') {
+                    activationResult.textContent = activationResult.getAttribute('data-claimed') || activationResult.getAttribute('data-wait');
+                    setTimeout(checkActivation, 5000);
                 } else {
                     activationResult.textContent = activationResult.getAttribute('data-wait');
                     setTimeout(checkActivation, 5000);

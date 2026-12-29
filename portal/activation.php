@@ -28,7 +28,9 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
     }
     $result = activation_request_decide($id, $action);
     $answer = $result === 'approved' ? 'Устройство активировано' :
-        ($result === 'rejected' ? 'Запрос отклонён' : 'Запрос уже обработан');
+        ($result === 'rejected' ? 'Запрос отклонён' :
+        ($result === 'unpaid' ? 'Оплата не подтверждена или ниже минимума — сначала проверьте PayPal' :
+        'Запрос уже обработан'));
     telegram_answer_callback((string)($cb['id'] ?? ''), $answer);
     $msg = $cb['message'] ?? array();
     $chatId = (string)($msg['chat']['id'] ?? '');
@@ -37,7 +39,8 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
         $text = (string)($msg['text'] ?? 'Запрос активации');
         $text = preg_replace('/\n\nСтатус:.*$/su', '', $text);
         $text .= "\n\nСтатус: " . ($result === 'approved' ? '✅ АКТИВИРОВАНО' :
-            ($result === 'rejected' ? '❌ ОТКЛОНЕНО' : '⚠️ УЖЕ ОБРАБОТАНО'));
+            ($result === 'rejected' ? '❌ ОТКЛОНЕНО' :
+            ($result === 'unpaid' ? '⚠️ НЕ ОПЛАЧЕНО / НИЖЕ МИНИМУМА' : '⚠️ УЖЕ ОБРАБОТАНО')));
         telegram_edit_message($chatId, $messageId, $text);
     }
     http_response_code(204);
@@ -54,5 +57,7 @@ if (!$row) json_out(array('ok' => false, 'error' => 'not_found'), 404);
 json_out(array(
     'ok' => true,
     'status' => (string)($row['status'] ?? 'pending'),
+    'claimedAt' => (int)($row['claimed_at'] ?? 0),
+    'claimedAmount' => (float)($row['claimed_amount'] ?? 0),
     'decidedAt' => (int)($row['decided_at'] ?? 0),
 ));

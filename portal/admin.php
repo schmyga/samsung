@@ -140,6 +140,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                         'activated' => $oldDev ? (bool)($oldDev['activated'] ?? true) : true,
                         'activated_at' => $oldDev ? (int)($oldDev['activated_at'] ?? 0) : time(),
                         'activation_requested' => (int)($oldDev['activation_requested'] ?? 0),
+                        'billing_email' => (string)($oldDev['billing_email'] ?? ''),
                         'profile' => $profile,
                         'aliases' => $aliases,
                         'note' => clean_str($_POST['note'] ?? '', 500),
@@ -289,6 +290,39 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                             ? 'База постеров очищена — используется адрес видеотеки.'
                             : 'База постеров сохранена. Телевизоры получат адрес в течение 20 секунд.');
                         redirect('admin.php#settings');
+                    }
+                }
+            } elseif (!empty($_POST['payment_form'])) {
+                $amountRaw = str_replace(',', '.', trim((string)($_POST['paypal_amount'] ?? '')));
+                $currency = strtoupper(trim((string)($_POST['paypal_currency'] ?? 'EUR')));
+                $me = clean_str($_POST['paypal_me'] ?? '', 200);
+                if (preg_match('~paypal\.me/([^/\s?]+)~i', $me, $mm)) $me = $mm[1];
+                $me = trim($me, '/');
+                $payEmail = clean_str($_POST['paypal_email'] ?? '', 120);
+                $amount = is_numeric($amountRaw) ? (float)$amountRaw : 0;
+                if ($amount <= 0 || $amount > 999) {
+                    $err = 'Минимальная сумма должна быть больше 0 и не больше 999.';
+                } elseif (!in_array($currency, array('EUR', 'USD'), true)) {
+                    $err = 'Валюта — только EUR или USD.';
+                } elseif ($me !== '' && !preg_match('/^[A-Za-z0-9]+$/', $me)) {
+                    $err = 'PayPal.Me: укажите только имя после paypal.me/ — например, SerVik777.';
+                } elseif ($payEmail !== '' && !filter_var($payEmail, FILTER_VALIDATE_EMAIL)) {
+                    $err = 'Email PayPal указан неверно.';
+                } else {
+                    $s['paypal_mode'] = 'manual';
+                    $s['paypal_me'] = $me;
+                    $s['paypal_email'] = $payEmail;
+                    $s['paypal_amount'] = number_format($amount, 2, '.', '');
+                    $s['paypal_currency'] = $currency;
+                    /* старые ключи продавца и Rechnung больше не используются */
+                    foreach (array('seller_name', 'seller_address', 'seller_email', 'seller_tax', 'invoice_note') as $drop) {
+                        unset($s[$drop]);
+                    }
+                    if (!settings_save($s)) {
+                        $err = 'Не удалось записать data/settings.json.';
+                    } else {
+                        flash_set('Настройки оплаты сохранены.');
+                        redirect('admin.php#payment');
                     }
                 }
             } else {
@@ -558,6 +592,8 @@ $epgUrl = trim((string)($settingsAll['epg_url'] ?? ''));
 $posterBase = trim((string)($settingsAll['poster_base'] ?? ''));
 $providers = providers_load();
 $telegramCfg = telegram_config();
+$payCfg = payment_settings();
+$payConfigured = paypal_payment_url() !== '';
 ?><!DOCTYPE html>
 <html lang="ru">
 <head>
@@ -719,6 +755,7 @@ details > summary::-webkit-details-marker { display: none; }
                         <td class="mac"><?= e($mac) ?>
                             <?php if ($aliases): ?><div class="small">+ <?= e(implode(', ', $aliases)) ?></div><?php endif; ?>
                             <div class="small"><?= $clientName !== '' ? e($clientName) : '—' ?><?= (($d['source'] ?? '') === 'site') ? ' · заявка с сайта' : '' ?></div>
+                            <?php if (!empty($d['billing_email'])): ?><div class="small">PayPal email (подсказка): <?= e($d['billing_email']) ?></div><?php endif; ?>
                         </td>
                         <td>
                             <?php if ($pls): ?>
@@ -822,10 +859,47 @@ details > summary::-webkit-details-marker { display: none; }
             <?php endif; ?>
         </section>
 
+    <section class="card settings" id="payment">
+        <h2>Оплата PayPal</h2>
+        <div class="body">
+            <p class="hintline">Автоматический вариант для личного PayPal (IPN): клиент вводит MAC/ID (email PayPal — необязательная подсказка), нажимает кнопку PayPal с минимальной суммой (больше — можно, это поддержка проекта), платит и возвращается на страницу активации. После оплаты PayPal сам присылает подтверждение в <code>paypal_ipn.php</code>; сайт проверяет его у PayPal, сумму не ниже минимальной и привязывает платёж к MAC по коду заявки. Устройство активируется автоматически, а в Telegram приходит сообщение «Зачислено: сумма, от кого, MAC». Платёж ниже минимума устройство не активирует (придёт предупреждение). Никакой кнопки «Я оплатил» у клиента нет. Rechnung не отправляется. Если поле Email PayPal пустое, используется запасная ссылка PayPal.Me — без IPN и автоматической активации.</p>
+            <div style="margin-top:14px;">
+                <span class="<?= $payConfigured ? 'act-g' : 'act-r' ?>"><?= $payConfigured ? 'Платёжная ссылка настроена' : 'Платёжная ссылка не настроена' ?></span>
+                <span class="hintline"> Сейчас: <?= e(number_format((float)($payCfg['paypal_amount'] ?? 5), 2, ',', '.')) ?> <?= e(payment_currency((string)($payCfg['paypal_currency'] ?? 'EUR'))) ?></span>
+            </div>
+            <form method="post" action="admin.php">
+                <input type="hidden" name="csrf" value="<?= e($csrf) ?>">
+                <input type="hidden" name="action" value="save_settings">
+                <input type="hidden" name="payment_form" value="1">
+                <label for="paypal_me">PayPal.Me имя (paypal.me/ИМЯ)</label>
+                <input id="paypal_me" name="paypal_me" type="text" value="<?= e($payCfg['paypal_me'] ?? '') ?>" placeholder="SerVik777">
+                <div class="hintline">Запасная ссылка, если поле Email PayPal пустое. Сайт сам добавит минимальную сумму и валюту: <code>paypal.me/ИМЯ/5.00EUR</code> — клиент может заплатить и больше. У этой ссылки нет IPN и возврата браузера.</div>
+                <label for="paypal_email">Email PayPal (основной вариант, для IPN-кнопки)</label>
+                <input id="paypal_email" name="paypal_email" type="email" value="<?= e($payCfg['paypal_email'] ?? '') ?>" placeholder="you@example.com">
+                <div class="hintline">Он же должен быть получателем платежа: IPN сверяет receiver_email с этим адресом. Кнопка ведёт в PayPal, после оплаты браузер возвращается на страницу активации, а подтверждение платежа приходит в paypal_ipn.php (нужен доступный снаружи HTTPS URL портала).</div>
+                <div class="row2">
+                    <div>
+                        <label for="paypal_amount">Минимальная сумма</label>
+                        <input id="paypal_amount" name="paypal_amount" type="text" inputmode="decimal" value="<?= e($payCfg['paypal_amount'] ?? '5.00') ?>">
+                        <div class="hintline">Платёж меньше этой суммы активацию не даёт.</div>
+                    </div>
+                    <div>
+                        <label for="paypal_currency">Валюта</label>
+                        <select id="paypal_currency" name="paypal_currency">
+                            <option value="EUR"<?= payment_currency((string)($payCfg['paypal_currency'] ?? 'EUR')) === 'EUR' ? ' selected' : '' ?>>EUR — евро</option>
+                            <option value="USD"<?= payment_currency((string)($payCfg['paypal_currency'] ?? 'EUR')) === 'USD' ? ' selected' : '' ?>>USD — доллары</option>
+                        </select>
+                    </div>
+                </div>
+                <button class="btn-main" type="submit">Сохранить оплату</button>
+            </form>
+        </div>
+    </section>
+
     <section class="card settings" id="telegram">
         <h2>Активация через Telegram</h2>
         <div class="body">
-            <p class="hintline">Клиент отправляет MAC/ID и контакт. Бот присылает вам запрос с кнопками «Активировать» и «Отклонить», а результат автоматически появляется у клиента.</p>
+            <p class="hintline">Когда PayPal подтверждает поступление денег, бот присылает «Зачислено: сумма, от кого (email плательщика), MAC/ID» и результат проверки. При сумме не ниже минимальной устройство активируется автоматически; для случая «ниже минимума» в сообщении есть кнопки «Активировать»/«Отклонить» ручного разбора. Результат автоматически появляется у клиента на странице.</p>
             <p class="hintline" style="margin-top:10px;">Конфигурация: <code>data/telegram.php</code>. Токен в админке и GitHub не хранится.</p>
             <div style="margin-top:14px;">
                 <span class="<?= !empty($telegramCfg['bot_token']) ? 'act-g' : 'act-r' ?>">Bot token: <?= !empty($telegramCfg['bot_token']) ? 'задан' : 'не задан' ?></span><br>
