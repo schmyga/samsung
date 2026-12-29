@@ -37,7 +37,10 @@ function paypal_ipn_postback_attempts($body)
        что-то одно (нет расширения curl, запрещён allow_url_fopen,
        битый CA-bundle для TLS), а прямой TLS-сокет работает и без
        allow_url_fopen. Каждая попытка пишется в лог. */
-    foreach (array('ipnpal.paypal.com', 'www.paypal.com') as $host) {
+    /* www.paypal.com первым: на ряде хостингов ipnpal.paypal.com не
+       резолвится в DNS, а www.paypal.com тот же _notify-validate
+       принимает; ipnpal остаётся запасным. */
+    foreach (array('www.paypal.com', 'ipnpal.paypal.com') as $host) {
         $url = 'https://' . $host . $path;
         $attempts = array();
         if (function_exists('curl_init')) {
