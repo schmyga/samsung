@@ -136,6 +136,7 @@ $info = array(
     'mac' => $row ? (string)$row['mac'] : '',
     'request_id' => $row ? (string)$row['id'] : '',
     'minimum' => $minimum,
+    'fee' => (float)($ipn['mc_fee'] ?? 0),
 );
 
 /* Транзакцию обрабатываем один раз, даже если PayPal пришлёт повтор. */

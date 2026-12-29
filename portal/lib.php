@@ -405,10 +405,18 @@ function paypal_ipn_notify($info)
         'refund' => '↩️ Возврат/отмена платежа — проверьте вручную в PayPal',
     );
     $state = (string)($info['state'] ?? '');
+    /* Комиссия PayPal (mc_fee) из суммы платежа не вычитается при
+       проверке минимума: минимум сравнивается с отправленным клиентом
+       gross, а fee — издержки получателя; показываем её для ясности. */
+    $fee = (float)($info['fee'] ?? 0);
+    $feeText = $fee > 0
+        ? "\nКомиссия PayPal: " . number_format($fee, 2, ',', '.') . " " . $currency .
+          "\nЧистыми поступило: " . number_format(max(0, (float)($info['amount'] ?? 0) - $fee), 2, ',', '.') . " " . $currency
+        : '';
     $text = "💶 Зачислено: " . $amount . " " . $currency .
         "\nОт: " . (trim((string)($info['payer_email'] ?? '')) !== '' ? (string)$info['payer_email'] : '—') .
         "\nMAC/ID: " . (trim((string)($info['mac'] ?? '')) !== '' ? (string)$info['mac'] : '—') .
-        "\nTxn ID: " . (string)($info['txn_id'] ?? '') .
+        "\nTxn ID: " . (string)($info['txn_id'] ?? '') . $feeText .
         "\nДата: " . date('d.m.Y H:i:s') .
         (isset($info['minimum']) ? "\nМинимум: " . number_format((float)$info['minimum'], 2, ',', '.') . " " . $currency : '') .
         "\n\n" . ($stateText[$state] ?? $state);

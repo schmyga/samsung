@@ -881,7 +881,7 @@ details > summary::-webkit-details-marker { display: none; }
                     <div>
                         <label for="paypal_amount">Минимальная сумма</label>
                         <input id="paypal_amount" name="paypal_amount" type="text" inputmode="decimal" value="<?= e($payCfg['paypal_amount'] ?? '5.00') ?>">
-                        <div class="hintline">Платёж меньше этой суммы активацию не даёт.</div>
+                        <div class="hintline">Платёж меньше этой суммы активацию не даёт. Минимум сравнивается с суммой, которую отправил клиент; комиссию PayPal удержат из ваших денег (в Telegram-уведомлении будет видна сумма чистыми).</div>
                     </div>
                     <div>
                         <label for="paypal_currency">Валюта</label>
