@@ -42,6 +42,7 @@ var UI = (function () {
         failSplashTimer: null, failSplashOn: false,
         playerOpen: false, playerUi: false,
         playerMedia: null, osdTimer: null, osdStop: 0, lastInfo: null, transitionTimer: null,
+        playerInfoTimer: null,
         browseOver: false,
         supportOpen: false, blocked: false, blockedKind: '', deviceId: '',
         waitMode: 'activation',
@@ -2999,6 +3000,26 @@ var UI = (function () {
         }
     }
 
+    function hidePlayerInfo() {
+        if (S.playerInfoTimer) { clearTimeout(S.playerInfoTimer); S.playerInfoTimer = null; }
+        var card = qs('#player-info-card');
+        if (card) card.classList.add('hidden');
+    }
+
+    function showPlayerInfo() {
+        if (!S.playerOpen) return;
+        hideOsd();
+        hidePlayerInfo();
+        var m = S.playerMedia || {};
+        qs('#player-info-title').textContent = qs('#p-name').textContent || '';
+        qs('#player-info-desc').textContent = qs('#p-sub').textContent || T('osd.noEpg');
+        var logo = qs('#player-info-logo');
+        if (m.icon) { logo.src = m.icon; logo.style.visibility = 'visible'; }
+        else logo.style.visibility = 'hidden';
+        qs('#player-info-card').classList.remove('hidden');
+        S.playerInfoTimer = setTimeout(hidePlayerInfo, 10000);
+    }
+
     function openPlayer(name, sub, media) {
         /* Playback always owns the screen. Close stale VOD overlays and
            invalidate their asynchronous callbacks before opening live/video. */
@@ -3010,6 +3031,7 @@ var UI = (function () {
         S.movieBtns = [];
         qs('#ov-detail').classList.add('hidden');
         qs('#ov-movie').classList.add('hidden');
+        hidePlayerInfo();
         S.playerOpen = true;
         S.playerUi = false;
         S.playerMedia = media || {};
@@ -3045,6 +3067,7 @@ var UI = (function () {
     }
 
     function closePlayer() {
+        hidePlayerInfo();
         S.playerOpen = false;
         S.playerUi = false;
         S.playerMedia = null;
@@ -3111,6 +3134,9 @@ var UI = (function () {
         m.now = title ? { title: title, stop: stopTs || 0, start: startTs || 0 } : null;
         if (title) qs('#p-sub').textContent = title;
         else if (m.live) qs('#p-sub').textContent = T('osd.noEpg');
+        if (!qs('#player-info-card').classList.contains('hidden')) {
+            qs('#player-info-desc').textContent = qs('#p-sub').textContent || T('osd.noEpg');
+        }
         updateOsdLeft();
         updatePlayerProgress(S.lastInfo || { live: !!m.live });
     }
@@ -3121,6 +3147,9 @@ var UI = (function () {
         var m = S.playerMedia || (S.playerMedia = {});
         m.now = null;
         qs('#p-sub').textContent = text || T('osd.noEpg');
+        if (!qs('#player-info-card').classList.contains('hidden')) {
+            qs('#player-info-desc').textContent = qs('#p-sub').textContent;
+        }
         updateOsdLeft();
         updatePlayerProgress(S.lastInfo || { live: !!m.live });
     }
@@ -3380,7 +3409,7 @@ var UI = (function () {
         }
         if (code === K.GREEN) { switchAudio(); return true; }
         if (code === K.YELLOW) { switchAspect(); return true; }
-        if (code === K.INFO) { showOsd(); return true; }
+        if (code === K.INFO) { showPlayerInfo(); return true; }
         if (code === K.PLAY || code === K.PAUSE || code === K.PLAYPAUSE ||
             code === K.GUIDE) {
             playerPlayKey();
@@ -3700,7 +3729,7 @@ var UI = (function () {
     }
 
     function setProfileName(name) {
-        qs('#profile-name').textContent = name || '';
+        /* Provider type/name is intentionally not shown in the top bar. */
     }
 
     return {
