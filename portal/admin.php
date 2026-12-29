@@ -299,17 +299,20 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 if (preg_match('~paypal\.me/([^/\s?]+)~i', $me, $mm)) $me = $mm[1];
                 $me = trim($me, '/');
                 $payEmail = clean_str($_POST['paypal_email'] ?? '', 120);
+                $payMode = (string)($_POST['paypal_mode'] ?? 'ipn');
                 $amount = is_numeric($amountRaw) ? (float)$amountRaw : 0;
                 if ($amount <= 0 || $amount > 999) {
                     $err = 'Минимальная сумма должна быть больше 0 и не больше 999.';
                 } elseif (!in_array($currency, array('EUR', 'USD'), true)) {
                     $err = 'Валюта — только EUR или USD.';
+                } elseif (!in_array($payMode, array('ipn', 'me'), true)) {
+                    $err = 'Способ оплаты — IPN-кнопка или PayPal.Me.';
                 } elseif ($me !== '' && !preg_match('/^[A-Za-z0-9]+$/', $me)) {
                     $err = 'PayPal.Me: укажите только имя после paypal.me/ — например, SerVik777.';
                 } elseif ($payEmail !== '' && !filter_var($payEmail, FILTER_VALIDATE_EMAIL)) {
                     $err = 'Email PayPal указан неверно.';
                 } else {
-                    $s['paypal_mode'] = 'manual';
+                    $s['paypal_mode'] = $payMode;
                     $s['paypal_me'] = $me;
                     $s['paypal_email'] = $payEmail;
                     $s['paypal_amount'] = number_format($amount, 2, '.', '');
@@ -871,6 +874,12 @@ details > summary::-webkit-details-marker { display: none; }
                 <input type="hidden" name="csrf" value="<?= e($csrf) ?>">
                 <input type="hidden" name="action" value="save_settings">
                 <input type="hidden" name="payment_form" value="1">
+                <label for="paypal_mode">Способ оплаты на сайте</label>
+                <select id="paypal_mode" name="paypal_mode">
+                    <option value="ipn"<?= ((string)($payCfg['paypal_mode'] ?? '')) !== 'me' ? ' selected' : '' ?>>IPN-кнопка по email — автоматическая активация (рекомендуется)</option>
+                    <option value="me"<?= ((string)($payCfg['paypal_mode'] ?? '')) === 'me' ? ' selected' : '' ?>>Ссылка PayPal.Me — без IPN и автоматической активации</option>
+                </select>
+                <div class="hintline">Для IPN-кнопки обязательно включите IPN в профиле PayPal аккаунта получателя: Settings → Account settings → Website payments → Instant payment notifications → On, URL: <code>https://iptv.androzon.de/paypal_ipn.php</code> (без этого PayPal подтверждения не шлёт вообще).</div>
                 <label for="paypal_me">PayPal.Me имя (paypal.me/ИМЯ)</label>
                 <input id="paypal_me" name="paypal_me" type="text" value="<?= e($payCfg['paypal_me'] ?? '') ?>" placeholder="SerVik777">
                 <div class="hintline">Запасная ссылка, если поле Email PayPal пустое. Сайт сам добавит минимальную сумму и валюту: <code>paypal.me/ИМЯ/5.00EUR</code> — клиент может заплатить и больше. У этой ссылки нет IPN и возврата браузера.</div>

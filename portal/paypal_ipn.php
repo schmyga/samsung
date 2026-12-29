@@ -51,6 +51,8 @@ function paypal_ipn_validate($raw)
         )));
         $resp = (string)@file_get_contents($url, false, $ctx);
     }
+    /* Ответ PayPal в лог: пусто = исходящий HTTPS/POST чем-то запрещён. */
+    paypal_ipn_log('validate resp=' . substr(trim($resp), 0, 30));
     return trim($resp) === 'VERIFIED';
 }
 
@@ -77,6 +79,9 @@ function paypal_ipn_txn_seen_and_record($txn, $meta)
 }
 
 if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'GET') {
+    /* Ручная проверка доступности файла из браузера (POST'ы от PayPal
+       с той же строки лога отличить легко). */
+    paypal_ipn_log('GET probe ip=' . (string)($_SERVER['REMOTE_ADDR'] ?? ''));
     http_response_code(200);
     header('Content-Type: text/plain; charset=UTF-8');
     echo 'paypal_ipn ok';

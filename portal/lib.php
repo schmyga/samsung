@@ -25,7 +25,7 @@ function cfg()
             /* Оплата через личный PayPal: ссылка PayPal.Me с минимальной
                суммой. Реальная настройка хранится в data/settings.json
                и задаётся в админке; Rechnung клиенту не отправляется. */
-            'paypal_mode' => 'manual',
+            'paypal_mode' => 'ipn',
             'paypal_email' => 'xseryjx2020@outlook.de',
             'paypal_me' => 'SerVik777',
             /* Сумма — МИНИМУМ за пожизненную активацию: платёж меньше
@@ -524,7 +524,15 @@ function payment_settings()
     $defaults = cfg();
     $saved = settings_load();
     foreach ($keys as $k) {
-        $out[$k] = isset($saved[$k]) ? $saved[$k] : ($defaults[$k] ?? '');
+        $v = isset($saved[$k]) ? $saved[$k] : ($defaults[$k] ?? '');
+        /* Пустое значение в settings.json означает «не задано»: раньше
+           сохранённый пустой email молча отключал IPN-кнопку. Поэтому
+           для ключей с непустым значением по умолчанию в cfg пустое
+           сохранённое заменяем дефолтом. */
+        if (($v === '' || $v === null) && isset($defaults[$k]) && $defaults[$k] !== '') {
+            $v = $defaults[$k];
+        }
+        $out[$k] = $v;
     }
     return $out;
 }
@@ -562,11 +570,15 @@ function paypal_payment_url($row = null)
     $currency = payment_currency(is_array($row) ? (string)($row['currency'] ?? '') : '');
     $email = trim((string)($s['paypal_email'] ?? ''));
     $base = portal_base_url();
+    /* Режим оплаты из админки: ipn — кнопка Payments Standard с
+       notify_url (основной), me — ссылка PayPal.Me. Старое значение
+       manual трактуется как ipn. */
+    $mode = ((string)($s['paypal_mode'] ?? '')) === 'me' ? 'me' : 'ipn';
 
-    /* Основной путь: кнопка Payments Standard с IPN и возвратом на
-       страницу активации. custom=<id платёжной заявки> вернётся в IPN
-       и привяжет платёж к MAC; req+sig в return URL — чтобы страница
-       после возврата сразу показала эту заявку и её живой статус. */
+    /* Кнопка с IPN: custom=<id заявки> вернётся в IPN и привяжет
+       платёж к MAC; return URL возвращает браузер на страницу
+       активации с живым статусом заявки. */
+    $xclickUrl = '';
     if ($email !== '' && filter_var($email, FILTER_VALIDATE_EMAIL) && $base !== '') {
         $q = array(
             'cmd' => '_xclick',
@@ -588,17 +600,26 @@ function paypal_payment_url($row = null)
             $q['cancel_return'] = $landing;
             $q['cbt'] = 'AndrozonTV';
         }
-        return 'https://www.paypal.com/cgi-bin/webscr?' . http_build_query($q);
+        $xclickUrl = 'https://www.paypal.com/cgi-bin/webscr?' . http_build_query($q);
     }
 
-    /* Запасной путь: ссылка PayPal.Me (без IPN/возврата). */
+    $meUrl = '';
     $me = trim((string)($s['paypal_me'] ?? ''));
     if ($me !== '' && preg_match('~paypal\.me/([^/\s?]+)~i', $me, $m)) $me = $m[1];
     $me = trim($me, '/');
     if ($me !== '' && preg_match('/^[A-Za-z0-9]+$/', $me)) {
-        return 'https://www.paypal.me/' . $me . '/' . $amount . $currency;
+        $meUrl = 'https://www.paypal.me/' . $me . '/' . $amount . $currency;
     }
 
+    if ($mode === 'me') {
+        if ($meUrl !== '') return $meUrl;
+        if ($xclickUrl !== '') return $xclickUrl;
+    } else {
+        if ($xclickUrl !== '') return $xclickUrl;
+        if ($meUrl !== '') return $meUrl;
+    }
+
+    /* Совсем запасной _xclick без notify_url (нет публичного базового URL). */
     if ($email !== '' && filter_var($email, FILTER_VALIDATE_EMAIL)) {
         $q = array(
             'cmd' => '_xclick',
