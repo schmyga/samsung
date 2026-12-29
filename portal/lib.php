@@ -390,7 +390,11 @@ function paypal_ipn_notify($info)
 {
     $c = telegram_config();
     $chat = trim((string)($c['chat_id'] ?? ''));
-    if ($chat === '') return false;
+    if ($chat === '') {
+        @file_put_contents(data_dir() . '/paypal_ipn.log',
+            date('d.m.Y H:i:s') . ' telegram notify SKIPPED: chat_id empty in data/telegram.php' . "\n", FILE_APPEND);
+        return false;
+    }
     $currency = (string)($info['currency'] ?? 'EUR');
     $amount = number_format((float)($info['amount'] ?? 0), 2, ',', '.');
     $stateText = array(
@@ -429,7 +433,11 @@ function paypal_ipn_notify($info)
         )));
         $params['reply_markup'] = json_encode($keys, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
     }
-    return telegram_call('sendMessage', $params) !== false;
+    $sent = telegram_call('sendMessage', $params) !== false;
+    /* Диагностика доставки боту — в тот же журнал, что и IPN-события. */
+    @file_put_contents(data_dir() . '/paypal_ipn.log',
+        date('d.m.Y H:i:s') . ' telegram notify state=' . $state . ' sent=' . ($sent ? '1' : '0') . "\n", FILE_APPEND);
+    return $sent;
 }
 
 function activation_request_decide($id, $action)
