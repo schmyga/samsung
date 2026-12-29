@@ -1320,7 +1320,11 @@ var API = (function () {
                 : m24Time(raw),
             kind: kind,
             fid: fid,
-            url: raw.url || ''
+            url: raw.url || '',
+            /* Legacy /api/v1 portals attach the exact follow-up command to
+               each series card. Its command is not always flicks+fid. */
+            request: raw.request && typeof raw.request === 'object' ? raw.request : null,
+            seriesItems: raw.items && raw.items.length ? raw.items : null
         };
     };
 
@@ -1381,10 +1385,10 @@ var API = (function () {
         var self = this;
         var fid = item && (item.fid || parseInt(String(item.id || '').replace(/^\D+/, ''), 10));
         if (!fid) return Promise.reject(new Error(U.tr('err.seriesOnly')));
-        return self.post({ cmd: 'flicks', fid: fid }).then(function (res) {
-            var raw = (res && res.items) || [];
+
+        function normalize(raw) {
             var flat = [];
-            m24Collect(raw, flat, 0);
+            m24Collect(raw || [], flat, 0);
             var eps = [];
             for (var i = 0; i < flat.length; i++) {
                 var e = flat[i];
@@ -1393,7 +1397,7 @@ var API = (function () {
                 var title = nm.replace(/^\s*(?:Серия|Серія|Episode|Folge)\s*\d+[.:]?\s*/i, '') || nm ||
                     (U.tr('series.episode') + ' ' + num);
                 eps.push({
-                    id: 'e' + e.fid,
+                    id: 'e' + (e.fid || e.id || i),
                     num: num,
                     title: title,
                     plot: e.description || '',
@@ -1405,6 +1409,27 @@ var API = (function () {
             }
             eps.sort(function (a, b) { return a.num - b.num; });
             return { info: { name: (item && item.name) || '' }, seasons: [{ num: 1, episodes: eps }] };
+        }
+
+        if (item && item.seriesItems && item.seriesItems.length) {
+            return Promise.resolve(normalize(item.seriesItems));
+        }
+
+        /* Edem/iLookTV's legacy portal puts the required follow-up payload in
+           request. Reconstructing flicks+fid returns a tiny empty/error reply. */
+        var body = {};
+        if (item && item.request && typeof item.request === 'object') {
+            for (var k in item.request) {
+                if (Object.prototype.hasOwnProperty.call(item.request, k) && k !== 'key') body[k] = item.request[k];
+            }
+        }
+        if (!body.cmd) body.cmd = 'flicks';
+        if (!body.fid) body.fid = fid;
+        if (body.offset === undefined) body.offset = 0;
+        if (body.limit === undefined) body.limit = 1000;
+        return self.post(body).then(function (res) {
+            var raw = (res && res.items) || (res && res.data && res.data.items) || [];
+            return normalize(raw);
         });
     };
 
@@ -1891,7 +1916,7 @@ var API = (function () {
     };
 
     M3U.prototype.details = function (item) {
-        if (this.media24) return this.media24.details(item);
+        if (this.media24 && typeof this.media24.details === 'function') return this.media24.details(item);
         return Promise.reject(new Error('no provider details'));
     };
 
