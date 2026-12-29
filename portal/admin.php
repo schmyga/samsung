@@ -36,7 +36,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     } elseif ($action === 'login') {
         $user = clean_str($_POST['user'] ?? '', 60);
         $pass = (string)($_POST['pass'] ?? '');
-        if (!csrf_ok()) {
+        if (!rate_hit('admin_login', 10, 600)) {
+            $err = 'Слишком много попыток входа. Подождите 10 минут.';
+        } elseif (!csrf_ok()) {
             $err = 'Сессия устарела. Обновите страницу.';
         } elseif (admin_verify($user, $pass)) {
             $_SESSION['admin'] = true;

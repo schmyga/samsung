@@ -1,0 +1,16 @@
+# AndrozonTV portal (Apache). На nginx этот файл не работает —
+# см. сниппет в README (deny для /data/ и config|lib).
+Options -Indexes
+
+# Служебные PHP не должны открываться напрямую из браузера
+# (include из рабочих скриптов идёт по файловой системе и не страдает).
+<FilesMatch "^(config|lib|telegram\.example)\.php$">
+    Require all denied
+    Deny from all
+</FilesMatch>
+
+# Внутренняя служебная записка портала
+<Files "EPG-CRON.txt">
+    Require all denied
+    Deny from all
+</Files>

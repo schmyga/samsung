@@ -1117,6 +1117,8 @@ if ($mac === '' && $devId === '') epg_error(400, 'bad_mac');
 $dev = device_resolve($mac, $devId);
 if (!$dev) epg_error(404, 'not_found');
 if ((string)($dev['status'] ?? 'active') !== 'active') epg_error(403, 'paused');
+/* Как и api.php: истёкший триал без активации контент не получает. */
+if (device_blocked($dev) === 'expired') epg_error(403, 'expired');
 
 $mode = (string)($_POST['mode'] ?? $_GET['mode'] ?? '');
 $nowChannels = array();

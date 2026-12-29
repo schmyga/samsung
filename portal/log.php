@@ -30,6 +30,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     if (!is_string($raw) || $raw === '' || strlen($raw) > 131072) {
         json_out(array('ok' => false, 'error' => 'bad_log'), 400);
     }
+    /* Логи шлёт только ТВ по действию пользователя; лимит от абуза диском. */
+    if (!rate_hit('log_upload', 20, 600)) {
+        json_out(array('ok' => false, 'error' => 'rate_limited'), 429);
+    }
     /* Запрещаем управляющие байты, но сохраняем переносы и UTF-8 текст. */
     $raw = preg_replace('/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/', '', $raw);
     try { $token = bin2hex(random_bytes(12)); }
