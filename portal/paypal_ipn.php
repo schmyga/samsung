@@ -25,10 +25,13 @@ function paypal_ipn_log($line)
         date('d.m.Y H:i:s') . ' ' . $line . "\n", FILE_APPEND);
 }
 
-function paypal_ipn_validate($raw)
+/* Все попытки обратной проверки к PayPal одним телом запроса.
+   Возвращает список array(via, verify, host, answer, err); останавливается
+   на первом окончательном ответе VERIFIED/INVALID. */
+function paypal_ipn_postback_attempts($body)
 {
-    $body = 'cmd=_notify-validate&' . $raw;
     $path = '/cgi-bin/webscr';
+    $results = array();
     /* Ответ VERIFIED/INVALID окончательный. Пустой ответ/ошибка —
        пробуем следующий способ: на shared-хостингах обычно закрыто
        что-то одно (нет расширения curl, запрещён allow_url_fopen,
@@ -92,10 +95,22 @@ function paypal_ipn_validate($raw)
             paypal_ipn_log('validate via=' . $via . ' verify=' . ($verify ? '1' : '0')
                 . ' host=' . $host . ' resp=' . substr($answer, 0, 30)
                 . ($err !== '' ? ' err=' . preg_replace('/\s+/', ' ', $err) : ''));
+            $results[] = array('via' => $via, 'verify' => $verify, 'host' => $host,
+                'answer' => $answer, 'err' => $err);
             if ($answer === 'VERIFIED' || $answer === 'INVALID') {
-                return $answer === 'VERIFIED';
+                return $results;
             }
         }
+    }
+    return $results;
+}
+
+function paypal_ipn_validate($raw)
+{
+    $results = paypal_ipn_postback_attempts('cmd=_notify-validate&' . $raw);
+    foreach ($results as $r) {
+        if ($r['answer'] === 'VERIFIED') return true;
+        if ($r['answer'] === 'INVALID') return false;
     }
     paypal_ipn_log('validate FAILED: all transports empty');
     return false;
@@ -174,6 +189,24 @@ function paypal_ipn_txn_seen_and_record($txn, $meta)
 }
 
 if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'GET') {
+    /* Диагностика транспорта до PayPal без реального платежа:
+       paypal_ipn.php?check=pay — фейковый IPN должен получить ответ
+       INVALID от PayPal; если хоть одна попытка дала INVALID или
+       VERIFIED, связь с PayPal работает и настоящие IPN пройдут. */
+    if ((string)($_GET['check'] ?? '') === 'pay') {
+        paypal_ipn_log('GET diag check=pay ip=' . (string)($_SERVER['REMOTE_ADDR'] ?? ''));
+        header('Content-Type: text/plain; charset=UTF-8');
+        $dummy = 'txn_id=TESTDIAG&payment_status=Completed&mc_gross=5.00&mc_currency=EUR&receiver_email=test@example.com';
+        foreach (paypal_ipn_postback_attempts('cmd=_notify-validate&' . $dummy) as $r) {
+            echo 'via=' . $r['via'] . ' verify=' . ($r['verify'] ? '1' : '0') . ' host=' . $r['host']
+                . ' resp=' . ($r['answer'] !== '' ? $r['answer'] : '(empty)')
+                . ($r['err'] !== '' ? ' err=' . $r['err'] : '') . "\n";
+        }
+        echo "---\n";
+        echo "Любая строка resp=INVALID или resp=VERIFIED = связь с PayPal есть, настоящие платежи пройдут.\n";
+        echo "Все строки resp=(empty) = хостинг блокирует исходящие запросы к PayPal, писать хостеру.\n";
+        exit;
+    }
     /* Ручная проверка доступности файла из браузера (POST'ы от PayPal
        с той же строки лога отличить легко). */
     paypal_ipn_log('GET probe ip=' . (string)($_SERVER['REMOTE_ADDR'] ?? ''));
