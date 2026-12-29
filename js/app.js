@@ -113,9 +113,19 @@ var App = (function () {
         return U.hash([p.kind, p.host, p.user, urls.join(','), p.vodKind, p.vodUrl, p.vodKey].join('|'));
     }
 
+    function providerIdentity(p) {
+        if (!p) return '';
+        if (p.provider) return String(p.provider).toLowerCase();
+        var vod = String(p.vodUrl || '').toLowerCase();
+        if (/media24\.cc|\/json\/c/.test(vod)) return 'sharavoz';
+        if (/\/api\/v1\/?$/.test(vod)) return 'edem';
+        if (p.kind === 'xtream') return 'xtream:' + String(p.host || '').toLowerCase();
+        return 'm3u:' + U.hash(vod || String(p.liveUrl || ''));
+    }
+
     function profileKey(p) {
         if (!p) return '';
-        return [p.kind, p.host, p.user, p.pass, JSON.stringify(p.playlists || []),
+        return [p.kind, p.provider, p.host, p.user, p.pass, JSON.stringify(p.playlists || []),
             p.vodKind, p.vodUrl, p.vodUser, p.vodPass, p.vodKey, p.vodAuth,
             p.epgUrl, p.catchupTemplate, p.posterBase].join('|');
     }
@@ -163,6 +173,7 @@ var App = (function () {
             posterBase: trim(p.posterBase || ''),
             deviceMac: normMacValue((device && (device.macAddress || device.mac)) || p.deviceMac || p.mac || ''),
             name: trim((device && device.name) || p.name || ''),
+            provider: trim(p.provider || ''),
             portal: window.ANDROZON.portal
         };
         if (!prof.liveUrl && prof.playlists.length) prof.liveUrl = prof.playlists[0].url;
@@ -384,6 +395,16 @@ var App = (function () {
         if (UI.isPauseOpen && UI.isPauseOpen()) UI.hidePause();
         var changed = profileKey(prof) !== profileKey(state.profile);
         if (changed) {
+            var oldProvider = providerIdentity(state.profile);
+            var newProvider = providerIdentity(prof);
+            if (state.profile && oldProvider !== newProvider) {
+                /* IDs are provider-local and often collide. Keeping snapshots
+                   from the previous source shows foreign films/channels that
+                   can no longer play, so a provider switch starts clean. */
+                state.favs = {};
+                U.storageSet('favs', {});
+                if (U.log) U.log('I', 'config', 'favorites cleared · provider changed');
+            }
             if (U.log) U.log('I', 'config', 'profile changed · ' + (prof.kind || 'unknown'));
             vodSeenReset();
             archMapReset();
